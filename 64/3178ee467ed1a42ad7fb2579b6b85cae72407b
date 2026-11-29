@@ -1,0 +1,21 @@
+src/auth/machine_credentials.rs
+  s_28abaa5ffddb89::t_861248071b2be1 3-4,83-84,154-211,317-375
+docs/task20-endpoint-fixes-a-handoff.md
+  s_28abaa5ffddb89::t_11fd8dd241d60b 1-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "643178ee467ed1a42ad7fb2579b6b85cae72407b",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
