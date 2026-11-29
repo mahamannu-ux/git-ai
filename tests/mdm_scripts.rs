@@ -797,3 +797,170 @@ fn macos_cleanup_forgets_receipt_only_after_root_cleanup_and_stopped_daemon() {
         "receipt must remain when daemon shutdown did not complete"
     );
 }
+
+/// E20-06: the package must register login start for the console user, so the
+/// Endpoint resumes after a reboot. Runs the real postinstall and the real
+/// `install-login-start.sh` in a disposable copy: only the root-only system
+/// commands are faked (owner changes, `su`, the console user lookup) plus
+/// `launchctl`, so the host's own `com.usegitai.bg` registration is never
+/// touched. BSD `mv -h` and `mktemp -t` make this macOS-only.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_postinstall_registers_login_start_for_the_console_user() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_executable(path: &std::path::Path, contents: &str) {
+        fs::write(path, contents).unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scripts = root.join("scripts");
+    let fakes = root.join("fakes");
+    let user_path = root.join("user-path");
+    let home = root.join("home");
+    let admin = root.join("endpoint");
+    for dir in [&scripts, &fakes, &user_path, &home] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let calls = root.join("calls.log");
+
+    // Package scripts directory, as build-pkg.sh stages it.
+    let builtin_ids = "chain.example_one\nchain.example_two\n";
+    fs::write(scripts.join("builtin-rule-ids.txt"), builtin_ids).unwrap();
+    fs::write(scripts.join("agents.tsv"), "claude claude-code\n").unwrap();
+    for name in [
+        "placeholder.yaml",
+        "LICENSE",
+        "THIRD_PARTY_LICENSES.txt",
+        "PROVENANCE.txt",
+    ] {
+        fs::write(scripts.join(name), "fixture\n").unwrap();
+    }
+    write_executable(
+        &scripts.join("git-ai"),
+        "#!/bin/sh\necho \"git-ai $*\" >> \"$FAKE_LOG\"\n",
+    );
+    write_executable(
+        &scripts.join("numbat"),
+        &format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n  'rules list') printf '{}';;\n  *) echo \"numbat $*\" >> \"$FAKE_LOG\";;\nesac\n",
+            builtin_ids.replace('\n', "\\n")
+        ),
+    );
+    let numbat_sha = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(scripts.join("numbat"))
+        .output()
+        .unwrap();
+    let numbat_sha = String::from_utf8_lossy(&numbat_sha.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(
+        scripts.join("SHA256SUMS"),
+        format!("{numbat_sha}  numbat-dir/numbat\n"),
+    )
+    .unwrap();
+    let login_start = scripts.join("install-login-start.sh");
+    write_executable(&login_start, &macos_script());
+
+    // Fakes for the root-only commands. `install` drops -o/-g and runs the real
+    // one; `su - USER -c CMD` runs CMD as this test user with the fake home and
+    // only the fake launchctl ahead of the real PATH.
+    write_executable(&fakes.join("stat"), "#!/bin/sh\necho testuser\n");
+    write_executable(
+        &fakes.join("id"),
+        "#!/bin/sh\n[ \"$1\" = -gn ] && echo staff\nexit 0\n",
+    );
+    write_executable(
+        &fakes.join("dscl"),
+        &format!("#!/bin/sh\necho 'NFSHomeDirectory: {}'\n", home.display()),
+    );
+    write_executable(&fakes.join("chown"), "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &fakes.join("install"),
+        "#!/bin/sh\nskip=\nfor a; do\n  shift\n  if [ -n \"$skip\" ]; then skip=; continue; fi\n  case \"$a\" in -o|-g) skip=1; continue;; esac\n  set -- \"$@\" \"$a\"\ndone\nexec /usr/bin/install \"$@\"\n",
+    );
+    write_executable(
+        &fakes.join("su"),
+        &format!(
+            "#!/bin/sh\necho \"su $2\" >> \"$FAKE_LOG\"\nHOME=\"{}\" PATH=\"{}:$PATH\" exec /bin/sh -c \"$4\"\n",
+            home.display(),
+            user_path.display()
+        ),
+    );
+    write_executable(
+        &user_path.join("launchctl"),
+        "#!/bin/sh\necho \"launchctl $*\" >> \"$FAKE_LOG\"\n",
+    );
+
+    let fake = |name: &str| format!("\"{}\"", fakes.join(name).display());
+    let source = repo_file("packaging/macos/scripts/postinstall")
+        .replace(
+            "/Library/Application Support/TrackAI/Endpoint",
+            &admin.to_string_lossy(),
+        )
+        .replace("/usr/bin/stat", &fake("stat"))
+        .replace("/usr/bin/id", &fake("id"))
+        .replace("/usr/bin/dscl", &fake("dscl"))
+        .replace("/usr/bin/install", &fake("install"))
+        .replace("/usr/sbin/chown", &fake("chown"))
+        .replace("/usr/bin/su", &fake("su"));
+    let postinstall = scripts.join("postinstall");
+    write_executable(&postinstall, &source);
+
+    let run = || {
+        std::process::Command::new("/bin/sh")
+            .arg(&postinstall)
+            .env("FAKE_LOG", &calls)
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "postinstall failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let plist = fs::read_to_string(home.join("Library/LaunchAgents/com.usegitai.bg.plist"))
+        .expect("postinstall must write the console user's LaunchAgent");
+    let git_ai_bin = home.join(".git-ai/bin/git-ai");
+    assert!(plist.contains(&format!("<string>{}</string>", git_ai_bin.display())));
+    assert!(plist_key_has_value(&plist, "RunAtLoad", "true"));
+    assert!(
+        admin.join("bin/install-login-start.sh").exists(),
+        "cleanup relies on the package's own copy of the login-start script"
+    );
+    let log = fs::read_to_string(&calls).unwrap();
+    assert!(log.contains("git-ai install-hooks"), "{log}");
+    assert!(log.contains("su testuser"), "{log}");
+    // Registered for the next login only: the running daemon is left alone.
+    assert!(!log.contains("launchctl bootstrap"), "{log}");
+
+    // A package without the login-start script must fail before any change.
+    fs::remove_file(&login_start).unwrap();
+    fs::remove_file(&calls).unwrap();
+    let missing = run();
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("login-start script is missing")
+    );
+    assert!(!calls.exists(), "nothing may run before the package checks");
+}
+
+#[test]
+fn macos_package_ships_login_start_and_cleanup_falls_back_to_it() {
+    let build = repo_file("packaging/macos/build-pkg.sh");
+    assert!(build.contains(
+        "install -m 0755 \"$ROOT/mdm/macos/install-login-start.sh\" \"$SCRIPTS/install-login-start.sh\""
+    ));
+    let cleanup = macos_cleanup_script();
+    assert!(cleanup.contains("LOGIN_START=\"$NUMBAT_ADMIN_DIR/bin/install-login-start.sh\""));
+    assert!(!cleanup.contains("\"$SCRIPT_DIR/install-login-start.sh\" --uninstall"));
+}

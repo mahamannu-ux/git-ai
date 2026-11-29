@@ -93,9 +93,15 @@ if [ "$MODE" = "dry-run" ]; then
 fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+LOGIN_START="$SCRIPT_DIR/install-login-start.sh"
+# The package keeps its own copy beside Numbat; use it when this wrapper was
+# delivered alone, so the package-registered LaunchAgent is still removed.
+if [ ! -x "$LOGIN_START" ] && [ -x "$NUMBAT_ADMIN_DIR/bin/install-login-start.sh" ]; then
+  LOGIN_START="$NUMBAT_ADMIN_DIR/bin/install-login-start.sh"
+fi
 if [ "$(id -u)" -eq 0 ]; then
-  if [ -x "$SCRIPT_DIR/install-login-start.sh" ]; then
-    /usr/bin/sudo -H -u "$TARGET_USER" "$SCRIPT_DIR/install-login-start.sh" --uninstall
+  if [ -x "$LOGIN_START" ]; then
+    /usr/bin/sudo -H -u "$TARGET_USER" "$LOGIN_START" --uninstall
   fi
   SHUTDOWN_STATUS=0
   /usr/bin/sudo -H -u "$TARGET_USER" "$BIN" bg shutdown 2>/dev/null || SHUTDOWN_STATUS=$?
@@ -135,8 +141,8 @@ fi
 # MDM to retry.
 UNINSTALL_STATUS=0
 CLEANUP_STATUS=0
-if [ -x "$SCRIPT_DIR/install-login-start.sh" ]; then
-  "$SCRIPT_DIR/install-login-start.sh" --uninstall 2>/dev/null || UNINSTALL_STATUS=$?
+if [ -x "$LOGIN_START" ]; then
+  "$LOGIN_START" --uninstall 2>/dev/null || UNINSTALL_STATUS=$?
 fi
 "$BIN" fleet cleanup --apply || CLEANUP_STATUS=$?
 echo "receipt $RECEIPT_ID retained; rerun as root to forget it"

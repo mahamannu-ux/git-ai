@@ -11,6 +11,7 @@ SOURCE_BINARY="$SCRIPT_DIR/git-ai"
 NUMBAT_SOURCE="$SCRIPT_DIR/numbat"
 NUMBAT_ADMIN_DIR="/Library/Application Support/TrackAI/Endpoint"
 NUMBAT_BIN="$NUMBAT_ADMIN_DIR/bin/numbat"
+LOGIN_START="$NUMBAT_ADMIN_DIR/bin/install-login-start.sh"
 CONSOLE_USER="$(/usr/bin/stat -f%Su /dev/console)"
 
 case "$CONSOLE_USER" in
@@ -21,6 +22,7 @@ esac
 
 [ -x "$SOURCE_BINARY" ] || fail "bundled git-ai binary is missing"
 [ -x "$NUMBAT_SOURCE" ] || fail "bundled Numbat binary is missing"
+[ -x "$SCRIPT_DIR/install-login-start.sh" ] || fail "bundled login-start script is missing"
 [ -f "$SCRIPT_DIR/SHA256SUMS" ] || fail "Numbat SHA256SUMS is missing"
 EXPECTED_SHA="$(/usr/bin/awk 'NF == 2 && $2 ~ /\/numbat$/ {print $1}' "$SCRIPT_DIR/SHA256SUMS")"
 ACTUAL_SHA="$(/usr/bin/shasum -a 256 "$NUMBAT_SOURCE" | /usr/bin/awk '{print $1}')"
@@ -94,6 +96,15 @@ fi
 /usr/sbin/chown "$CONSOLE_USER:$USER_GROUP" "$GIT_AI_BIN_DIR"
 /usr/bin/install -o "$CONSOLE_USER" -g "$USER_GROUP" -m 0755 "$SOURCE_BINARY" "$GIT_AI_BIN"
 /usr/bin/su - "$CONSOLE_USER" -c "\"$GIT_AI_BIN\" install-hooks"
+
+# Login start (E20-06): without a per-user LaunchAgent the Endpoint stays down
+# after a reboot until someone runs `bg start`. Register it for the console user
+# only, without starting it now (the agent loads at the next login and never
+# supervises the daemon). Other users get it from MDM; see mdm/README.md. The
+# copy lives in the root-owned admin directory so cleanup-endpoint.sh can
+# remove the registration even when it runs without its sibling script.
+/usr/bin/install -o root -g wheel -m 0755 "$SCRIPT_DIR/install-login-start.sh" "$LOGIN_START"
+/usr/bin/su - "$CONSOLE_USER" -c "\"$LOGIN_START\" install --bin \"$GIT_AI_BIN\" --no-start" || fail "login start registration failed"
 
 # Numbat uses source-agent folder names from the signed bundle contract.
 # Keep this mapping in one table; the managed configs retain literal $HOME.

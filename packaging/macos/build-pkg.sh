@@ -92,6 +92,7 @@ if [ "$DEBUG_DEV_PINS" -eq 1 ]; then
 fi
 install -m 0755 "$ROOT/packaging/macos/scripts/preinstall" "$SCRIPTS/preinstall"
 install -m 0755 "$ROOT/packaging/macos/scripts/postinstall" "$SCRIPTS/postinstall"
+install -m 0755 "$ROOT/mdm/macos/install-login-start.sh" "$SCRIPTS/install-login-start.sh"
 xattr -cr "$SCRIPTS" 2>/dev/null || true
 
 pkgbuild \
