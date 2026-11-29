@@ -219,7 +219,7 @@ fn it_t20e_01_real_numbat_restart_rotation_and_local_receiver() {
         &mut queue,
         &Lease,
         1,
-        |_| Some("local-test-credential".into()),
+        |_| Ok("local-test-credential".into()),
         git_ai::security::delivery::upload_security_records,
     )
     .unwrap();
@@ -260,7 +260,7 @@ fn it_t20e_01_real_numbat_restart_rotation_and_local_receiver() {
         &mut restarted,
         &Lease,
         2,
-        |_| Some("local-test-credential".into()),
+        |_| Ok("local-test-credential".into()),
         git_ai::security::delivery::upload_security_records,
     )
     .unwrap();
@@ -281,7 +281,7 @@ fn it_t20e_01_real_numbat_restart_rotation_and_local_receiver() {
             &mut restarted,
             &Lease,
             3,
-            |_| Some("local-test-credential".into()),
+            |_| Ok("local-test-credential".into()),
             git_ai::security::delivery::upload_security_records,
         )
         .unwrap()
