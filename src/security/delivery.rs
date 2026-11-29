@@ -43,6 +43,16 @@ pub struct SecurityFlushResult {
     pub reprojected: usize,
 }
 
+/// Why no credential was returned for a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialMiss {
+    /// The store refused a read and reads are paused (Keychain denial):
+    /// keep the rows for the next read.
+    Paused,
+    /// No usable credential for this key (missing, retired, corrupt).
+    Unavailable,
+}
+
 type RouteKey = (String, String, String);
 type ParsedQueuedRecord = (QueuedSecurityRecord, Value);
 type SecurityBatch = Vec<ParsedQueuedRecord>;
@@ -55,7 +65,7 @@ pub fn flush_security_records_with<Resolve, Upload>(
     mut upload: Upload,
 ) -> Result<SecurityFlushResult, GitAiError>
 where
-    Resolve: FnMut(&MetricDeliveryHealthBinding) -> Option<String>,
+    Resolve: FnMut(&MetricDeliveryHealthBinding) -> Result<String, CredentialMiss>,
     Upload:
         FnMut(&MetricDeliveryHealthBinding, &str, &Value) -> Result<UploadHttpResponse, GitAiError>,
 {
@@ -81,15 +91,26 @@ where
     let mut summary = SecurityFlushResult::default();
     for records in routes.into_values() {
         let binding = records[0].delivery_binding.clone();
-        let Some(credential) = resolve(&binding) else {
-            // Fail closed without losing evidence: nothing is sent, the rows
-            // keep their place and attempts, and health reports the failure.
-            queue.release(&records.iter().map(|record| record.id).collect::<Vec<_>>())?;
-            if records.iter().any(|record| is_numbat_kind(&record.kind)) {
-                queue.record_delivery_failure(now)?;
+        let ids = records.iter().map(|record| record.id).collect::<Vec<_>>();
+        let credential = match resolve(&binding) {
+            Ok(credential) => credential,
+            // Fail closed either way: nothing is sent. A paused store keeps
+            // the rows in place with no attempt counted; a credential that is
+            // gone (retired or rotated key) is final, as before, so a dead
+            // route never blocks the head of the queue.
+            Err(CredentialMiss::Paused) => {
+                queue.release(&ids)?;
+                if records.iter().any(|record| is_numbat_kind(&record.kind)) {
+                    queue.record_delivery_failure(now)?;
+                }
+                summary.retrying += records.len();
+                continue;
             }
-            summary.retrying += records.len();
-            continue;
+            Err(CredentialMiss::Unavailable) => {
+                queue.delete_counted(&ids, "credential_unavailable")?;
+                summary.dropped += records.len();
+                continue;
+            }
         };
         let (batches, invalid_ids) = split_batches(records)?;
         if !invalid_ids.is_empty() {
@@ -402,7 +423,15 @@ pub fn flush_configured_security_records(now: u64) -> Result<SecurityFlushResult
         &mut queue,
         configured_lease_context(),
         now,
-        |binding| runtime.credential_for_health_binding(binding).ok(),
+        |binding| {
+            runtime.credential_for_health_binding(binding).map_err(|_| {
+                if crate::auth::machine_credentials::native_credential_reads_paused() {
+                    CredentialMiss::Paused
+                } else {
+                    CredentialMiss::Unavailable
+                }
+            })
+        },
         upload_security_records,
     )
 }
@@ -504,7 +533,7 @@ mod tests {
             json!({"kind":"agent_inventory"}),
         ]);
         let result=flush_security_records_with(
-            &mut queue,&Lease(SecurityDataSettings::ALL_OFF),10,|_|Some("credential".into()),
+            &mut queue,&Lease(SecurityDataSettings::ALL_OFF),10,|_| Ok("credential".into()),
             |_,_,body| Ok(UploadHttpResponse { status:200,retry_after_seconds:None,body:json!({"schema_version":"trackai.security-upload-result/2","results":[
                 {"record_id":body["records"][0]["record_id"],"result":"accepted"},
                 {"record_id":body["records"][1]["record_id"],"result":"duplicate"},
@@ -517,7 +546,7 @@ mod tests {
         assert_eq!(result.delivered, 2);
         assert_eq!(result.dropped, 4);
         assert!(queue.dequeue_pending(500, 10_000).unwrap().is_empty());
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(10).unwrap();
         assert_eq!(evidence.last_acked_at, Some(10));
         assert_eq!(
             evidence.last_refusal_code.as_deref(),
@@ -534,7 +563,7 @@ mod tests {
             "endpoint":{"hostname":"host","username":"user"}
         })]);
         let result=flush_security_records_with(
-            &mut queue,&Lease(SecurityDataSettings::ALL_OFF),10,|_|Some("credential".into()),
+            &mut queue,&Lease(SecurityDataSettings::ALL_OFF),10,|_| Ok("credential".into()),
             |_,_,body| Ok(UploadHttpResponse { status:200,retry_after_seconds:None,body:json!({"schema_version":"trackai.security-upload-result/2","results":[{
                 "record_id":body["records"][0]["record_id"],"result":"rejected","code":"SECURITY_V2_FIELD_NOT_PERMITTED"
             }]}).to_string() })
@@ -556,7 +585,7 @@ mod tests {
                 &mut queue,
                 &Lease(SecurityDataSettings::ALL_OFF),
                 10,
-                |_| Some("credential".into()),
+                |_| Ok("credential".into()),
                 |_, _, _| {
                     Ok(UploadHttpResponse {
                         status,
@@ -584,7 +613,7 @@ mod tests {
             &mut queue,
             &Lease(SecurityDataSettings::ALL_OFF),
             10,
-            |_| Some("credential".into()),
+            |_| Ok("credential".into()),
             |_, _, body| {
                 Ok(UploadHttpResponse {
                     status: 200,
@@ -610,7 +639,7 @@ mod tests {
             &mut queue,
             &UnavailableLeaseContext,
             10,
-            |_| Some("credential".into()),
+            |_| Ok("credential".into()),
             |_, _, _| {
                 upload_called = true;
                 unreachable!()
@@ -637,7 +666,7 @@ mod tests {
                 &mut queue,
                 &Lease(SecurityDataSettings::ALL_OFF),
                 10,
-                |_| Some("credential".into()),
+                |_| Ok("credential".into()),
                 |_, _, _| {
                     Ok(UploadHttpResponse {
                         status: 200,
@@ -664,7 +693,7 @@ mod tests {
             &mut queue,
             &Lease(SecurityDataSettings::ALL_OFF),
             10,
-            |_| Some("credential".into()),
+            |_| Ok("credential".into()),
             |_, _, body| {
                 let records = body["records"].as_array().unwrap();
                 if records
@@ -712,7 +741,7 @@ mod tests {
             &mut queue,
             &Lease(SecurityDataSettings::ALL_OFF),
             10,
-            |_| Some("credential".into()),
+            |_| Ok("credential".into()),
             |_, _, body| {
                 let records = body["records"].as_array().unwrap();
                 if records
@@ -776,7 +805,7 @@ mod tests {
                 queue,
                 &Lease(SecurityDataSettings::ALL_OFF),
                 now,
-                |_| Some("credential".into()),
+                |_| Ok("credential".into()),
                 |_, _, _| response(),
             )
             .unwrap();
@@ -809,7 +838,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(now).unwrap();
         assert_eq!(evidence.parked_numbat_rows, 2);
         assert_eq!(
             queue.counter("exhausted:transport"),
@@ -825,7 +854,7 @@ mod tests {
                 queue,
                 &Lease(SecurityDataSettings::ALL_OFF),
                 now,
-                |_| Some("credential".into()),
+                |_| Ok("credential".into()),
                 |_, _, body| {
                     sent.push(
                         body["records"]
@@ -841,7 +870,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(deliver(&mut queue, now + 1).delivered, 1);
-        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 0);
+        assert_eq!(queue.health_evidence(now).unwrap().parked_numbat_rows, 0);
         assert_eq!(deliver(&mut queue, now + 2).delivered, 2);
         assert_eq!(
             sent,
@@ -877,12 +906,12 @@ mod tests {
             &mut queue,
             &Lease(SecurityDataSettings::ALL_OFF),
             now + 1,
-            |_| Some("credential".into()),
+            |_| Ok("credential".into()),
             |_, _, body| Ok(accept_all(body)),
         )
         .unwrap();
         assert_eq!(result.delivered, 1);
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(now + 1).unwrap();
         assert_eq!(evidence.parked_numbat_rows, 1);
         assert_eq!(
             crate::security::health::forwarder_ack_state(
@@ -914,7 +943,7 @@ mod tests {
             assert_eq!(last.dropped, 1, "{code}");
             assert_eq!(last.retrying, 0, "{code}");
             assert_eq!(queue.counter(&format!("exhausted:{code}")), 1);
-            let evidence = queue.health_evidence().unwrap();
+            let evidence = queue.health_evidence(100_000).unwrap();
             assert_eq!(evidence.oldest_numbat_queued_at, None);
             assert_eq!(
                 evidence.last_refusal_code.as_deref(),
@@ -935,28 +964,55 @@ mod tests {
             })
         });
         assert_eq!(queue.counter("exhausted:server_unavailable"), 0);
-        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 1);
+        assert_eq!(
+            queue.health_evidence(100_000).unwrap().parked_numbat_rows,
+            1
+        );
         assert_eq!(queue.revive_unreachable_parked().unwrap(), 1);
     }
 
     #[test]
-    fn unavailable_credential_sends_nothing_and_keeps_rows_in_place() {
+    fn paused_credential_sends_nothing_and_keeps_rows_in_place() {
         let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
         let result = flush_security_records_with(
             &mut queue,
             &Lease(SecurityDataSettings::ALL_OFF),
             10,
-            |_| None,
+            |_| Err(CredentialMiss::Paused),
             |_, _, _| unreachable!("no credential means no upload"),
         )
         .unwrap();
         assert_eq!(result.dropped, 0);
         assert_eq!(queue.counter("terminal:credential_unavailable"), 0);
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(10).unwrap();
         assert_eq!(evidence.last_failure_at, Some(10));
         assert_eq!(evidence.undelivered_numbat_rows, 0, "no attempt is counted");
+        assert_eq!(
+            queue
+                .health_evidence(10 + 86_401)
+                .unwrap()
+                .undelivered_numbat_rows,
+            1,
+            "a row waiting over 24 h is undelivered even untried"
+        );
         let rows = queue.dequeue_pending(500, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].attempts, 0);
+    }
+
+    #[test]
+    fn retired_credential_route_is_final_and_never_blocks_newer_rows() {
+        let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
+        let result = flush_security_records_with(
+            &mut queue,
+            &Lease(SecurityDataSettings::ALL_OFF),
+            10,
+            |_| Err(CredentialMiss::Unavailable),
+            |_, _, _| unreachable!("no credential means no upload"),
+        )
+        .unwrap();
+        assert_eq!(result.dropped, 1);
+        assert_eq!(queue.counter("terminal:credential_unavailable"), 1);
+        assert!(queue.dequeue_pending(500, 10).unwrap().is_empty());
     }
 }

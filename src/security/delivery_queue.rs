@@ -148,12 +148,14 @@ impl SecurityRecordQueue {
             );
             "#,
         )?;
-        add_column_if_missing(
+        if add_column_if_missing(
             &connection,
             "security_record_queue",
             "revived",
             "INTEGER NOT NULL DEFAULT 0",
-        )?;
+        )? {
+            settle_legacy_parked_rows(&connection)?;
+        }
         add_column_if_missing(
             &connection,
             "security_health_metadata",
@@ -193,7 +195,7 @@ impl SecurityRecordQueue {
         self.legacy_rows_dropped
     }
 
-    pub fn health_evidence(&self) -> Result<SecurityHealthEvidence, GitAiError> {
+    pub fn health_evidence(&self, now: u64) -> Result<SecurityHealthEvidence, GitAiError> {
         let mut evidence = self
             .connection
             .query_row(
@@ -215,14 +217,15 @@ impl SecurityRecordQueue {
             )
             .optional()?
             .unwrap_or_default();
+        // Undelivered: tried and failed at least once, or waiting over 24 h.
         let (oldest, undelivered, parked) = self.connection.query_row(
             &format!(
                 "SELECT MIN(queued_at),
-                        COALESCE(SUM(attempts>0),0),
+                        COALESCE(SUM(attempts>0 OR queued_at<?2-86400),0),
                         COALESCE(SUM(attempts>=?1),0)
                    FROM security_record_queue WHERE {NUMBAT_KINDS_SQL}"
             ),
-            params![i64::from(MAX_ATTEMPTS)],
+            params![i64::from(MAX_ATTEMPTS), sql_i64(now, "timestamp")?],
             |row| {
                 Ok((
                     row.get::<_, Option<i64>>(0)?,
@@ -813,22 +816,63 @@ pub(crate) fn is_numbat_kind(kind: &str) -> bool {
     )
 }
 
+/// Adds a column to a queue opened by an older build. Returns true only for
+/// the process that added it. The daemon and `git-ai fleet` may open the same
+/// file at once, so losing that race is not an error.
 fn add_column_if_missing(
     connection: &Connection,
     table: &str,
     column: &str,
     definition: &str,
-) -> Result<(), GitAiError> {
-    let exists = connection
-        .prepare(&format!("PRAGMA table_info({table})"))?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?
-        .iter()
-        .any(|name| name == column);
-    if !exists {
-        connection.execute_batch(&format!(
-            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-        ))?;
+) -> Result<bool, GitAiError> {
+    let exists = || -> Result<bool, GitAiError> {
+        Ok(connection
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == column))
+    };
+    if exists()? {
+        return Ok(false);
+    }
+    match connection.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+    )) {
+        Ok(()) => Ok(true),
+        Err(_) if exists()? => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Rows parked by builds before this one never reached a final state. Older
+/// builds labelled server errors `SECURITY_V2_LEASE_REQUIRED`, so those rows
+/// cannot be told apart from real lease refusals: they get the one revival
+/// cycle (as `server_unavailable`), after which the current rules decide.
+/// Rows parked on an unreadable answer are final now, counted like any other.
+fn settle_legacy_parked_rows(connection: &Connection) -> Result<(), GitAiError> {
+    let parked = i64::from(MAX_ATTEMPTS);
+    connection.execute(
+        "UPDATE security_record_queue SET last_error_code='server_unavailable'
+          WHERE attempts>=?1 AND last_error_code='SECURITY_V2_LEASE_REQUIRED'",
+        params![parked],
+    )?;
+    let finalized = connection.execute(
+        "DELETE FROM security_record_queue
+          WHERE attempts>=?1 AND (last_error_code IS NULL OR last_error_code NOT IN (?2,?3,?4))",
+        params![
+            parked,
+            UNREACHABLE_CODES[0],
+            UNREACHABLE_CODES[1],
+            UNREACHABLE_CODES[2]
+        ],
+    )?;
+    if finalized > 0 {
+        connection.execute(
+            "INSERT INTO security_shipper_counters(name,value) VALUES('exhausted:legacy_parked',?1)
+             ON CONFLICT(name) DO UPDATE SET value=value+excluded.value",
+            params![sql_i64(finalized as u64, "counter")?],
+        )?;
     }
     Ok(())
 }
@@ -1042,7 +1086,7 @@ mod tests {
             .unwrap();
         drop(queue);
         let queue = SecurityRecordQueue::open_at_path(&path).unwrap();
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(200).unwrap();
         assert_eq!(evidence.last_valid_record_at, Some(99));
         assert_eq!(evidence.last_rejected_record_at, Some(100));
         assert_eq!(
@@ -1050,7 +1094,7 @@ mod tests {
             Some("SECURITY_V2_RECORD_CONFLICT")
         );
         queue.record_upload_ack(102).unwrap();
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(200).unwrap();
         assert_eq!(evidence.last_acked_at, Some(102));
         assert_eq!(evidence.last_refusal_code, None);
     }
@@ -1075,15 +1119,20 @@ mod tests {
                     last_valid_record_at INTEGER, last_rejected_record_at INTEGER,
                     last_acked_at INTEGER, last_refusal_at INTEGER, last_refusal_code TEXT);
                  INSERT INTO security_record_queue VALUES
-                    (1,'finding','r1','{}','lease',5,6,9999,NULL,'transport','t','https://x','k');",
+                    (1,'finding','r1','{}','lease',5,6,9999,NULL,'transport','t','https://x','k'),
+                    (2,'finding','r2','{}','lease',5,6,9999,NULL,'SECURITY_V2_LEASE_REQUIRED','t','https://x','k'),
+                    (3,'finding','r3','{}','lease',5,6,9999,NULL,'invalid_response','t','https://x','k');",
             )
             .unwrap();
         drop(connection);
         let queue = SecurityRecordQueue::open_at_path(&path).unwrap();
-        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 1);
-        assert_eq!(queue.revive_unreachable_parked().unwrap(), 1);
+        // The ambiguous legacy label is revivable once; the unreadable-answer
+        // row is final and counted.
+        assert_eq!(queue.health_evidence(200).unwrap().parked_numbat_rows, 2);
+        assert_eq!(queue.counter("exhausted:legacy_parked"), 1);
+        assert_eq!(queue.revive_unreachable_parked().unwrap(), 2);
         queue.record_delivery_failure(7).unwrap();
-        assert_eq!(queue.health_evidence().unwrap().last_failure_at, Some(7));
+        assert_eq!(queue.health_evidence(200).unwrap().last_failure_at, Some(7));
         drop(queue);
         // Reopening is idempotent.
         assert_eq!(

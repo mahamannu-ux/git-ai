@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].projection_json.contains("tool_input"));
         assert_eq!(
-            queue.health_evidence().unwrap().last_valid_record_at,
+            queue.health_evidence(100).unwrap().last_valid_record_at,
             Some(
                 chrono::DateTime::parse_from_rfc3339("2026-10-17T10:00:00Z")
                     .unwrap()
@@ -381,7 +381,7 @@ mod tests {
             100,
         )
         .unwrap();
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(100).unwrap();
         assert_eq!(evidence.last_rejected_record_at, Some(100));
         assert_eq!(evidence.last_valid_record_at, None);
     }

@@ -75,7 +75,8 @@ fn last_record_at(path: &Path) -> Option<String> {
 ///   old rows wait and nothing was acknowledged in the last 24 h.
 ///
 /// A row that has never been tried yet (queued since the last flush) is not
-/// counted as undelivered; every row that failed at least once is.
+/// counted as undelivered; every row that failed at least once, or has waited
+/// over 24 h, is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForwarderAckState {
     Ok,
@@ -148,7 +149,7 @@ pub fn configured_forwarder_ack(
     let config = crate::daemon::DaemonConfig::from_env_or_default_paths()?;
     let path = config.internal_dir.join("security-findings.db");
     let evidence = if path.try_exists()? {
-        SecurityRecordQueue::open_at_path(&path)?.health_evidence()?
+        SecurityRecordQueue::open_at_path(&path)?.health_evidence(now.timestamp().max(0) as u64)?
     } else {
         SecurityHealthEvidence::default()
     };
@@ -263,7 +264,7 @@ pub fn queue_configured_security_status(
         fs::read_to_string(config.internal_dir.join("security/hooks-installed-at"))
             .ok()
             .and_then(|value| value.trim().parse::<i64>().ok()),
-        &queue.health_evidence()?,
+        &queue.health_evidence(now.timestamp().max(0) as u64)?,
     );
     let record = project_security_status(fields)
         .ok_or_else(|| GitAiError::Generic("security status projection failed".into()))?;

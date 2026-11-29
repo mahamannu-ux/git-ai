@@ -165,6 +165,10 @@ const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 /// [`LOAD_BACKOFF_MAX`] while reads keep failing and resets on success. The
 /// state is per process, so `git-ai bg restart` (or any new CLI process) tries
 /// again at once. Callers see `Locked`, so delivery stays closed.
+///
+/// The pause is shared by every key and the lock is held during the read on
+/// purpose: two daemon workers must never raise two prompts at once. A worker
+/// that needs the store while a prompt is open waits for that answer.
 #[derive(Debug, Default)]
 struct LoadBackoff {
     until: Option<Instant>,
@@ -193,9 +197,10 @@ fn load_with_backoff(
             });
             state.delay = Some(delay);
             state.until = Some(now + delay);
-            // Fixed reason and a number only: this line reaches the uploaded
-            // daemon log, so it carries no key ID, path or account.
-            tracing::info!(
+            // Debug level: info lines reach the uploaded daemon log, and this
+            // is local health. The local report is the forwarder state
+            // (`git-ai fleet security status`).
+            tracing::debug!(
                 reason = "credential_unavailable",
                 backoff_secs = delay.as_secs(),
                 "machine credential read paused"
@@ -207,6 +212,19 @@ fn load_with_backoff(
         Err(_) => {}
     }
     result
+}
+
+/// True while native credential reads are paused after a denial. Lets callers
+/// tell a transient refusal (keep the work) from a missing credential.
+pub fn native_credential_reads_paused() -> bool {
+    reads_paused(&NATIVE_LOAD_BACKOFF, Instant::now())
+}
+
+fn reads_paused(backoff: &Mutex<LoadBackoff>, now: Instant) -> bool {
+    backoff
+        .lock()
+        .map(|state| state.until.is_some_and(|until| now < until))
+        .unwrap_or(true)
 }
 
 pub fn default_machine_credential_store() -> Arc<dyn MachineCredentialStore> {
@@ -335,6 +353,8 @@ mod tests {
             assert_eq!(error.code, MachineCredentialStoreCode::Locked);
         }
         assert_eq!(reads.get(), 1);
+        assert!(reads_paused(&backoff, start + Duration::from_secs(29)));
+        assert!(!reads_paused(&backoff, start + Duration::from_secs(30)));
 
         // Each further denial doubles the pause, capped at 15 minutes.
         let mut now = start;
