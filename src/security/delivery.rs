@@ -4,7 +4,7 @@ use crate::api::client::ApiContext;
 use crate::error::GitAiError;
 use crate::metrics::delivery::{MetricDeliveryHealthBinding, MetricDeliveryRuntime};
 use crate::security::activation::{SecurityLeaseContext, configured_lease_context};
-use crate::security::delivery_queue::{QueuedSecurityRecord, SecurityRecordQueue};
+use crate::security::delivery_queue::{QueuedSecurityRecord, SecurityRecordQueue, is_numbat_kind};
 use crate::security::records::minimize_queued;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,11 +82,13 @@ where
     for records in routes.into_values() {
         let binding = records[0].delivery_binding.clone();
         let Some(credential) = resolve(&binding) else {
-            queue.delete_counted(
-                &records.iter().map(|record| record.id).collect::<Vec<_>>(),
-                "credential_unavailable",
-            )?;
-            summary.dropped += records.len();
+            // Fail closed without losing evidence: nothing is sent, the rows
+            // keep their place and attempts, and health reports the failure.
+            queue.release(&records.iter().map(|record| record.id).collect::<Vec<_>>())?;
+            if records.iter().any(|record| is_numbat_kind(&record.kind)) {
+                queue.record_delivery_failure(now)?;
+            }
+            summary.retrying += records.len();
             continue;
         };
         let (batches, invalid_ids) = split_batches(records)?;
@@ -105,12 +107,7 @@ where
             let response = match upload(&binding, &credential, &body) {
                 Ok(response) => response,
                 Err(_) => {
-                    let ids = batch
-                        .iter()
-                        .map(|(record, _)| record.id)
-                        .collect::<Vec<_>>();
-                    queue.mark_retry(&ids, "transport", now, None)?;
-                    summary.retrying += ids.len();
+                    retry_batch(queue, &batch, "transport", now, None, &mut summary)?;
                     continue;
                 }
             };
@@ -139,28 +136,29 @@ where
                 continue;
             }
             if response.status == 429 {
-                let ids = batch
-                    .iter()
-                    .map(|(record, _)| record.id)
-                    .collect::<Vec<_>>();
-                queue.mark_retry(
-                    &ids,
+                retry_batch(
+                    queue,
+                    &batch,
                     "SECURITY_V2_RATE_LIMITED",
                     now,
                     response.retry_after_seconds,
+                    &mut summary,
                 )?;
-                summary.retrying += ids.len();
                 continue;
             }
-            if response.status >= 500
-                || problem_code.as_deref() == Some("SECURITY_V2_LEASE_REQUIRED")
-            {
-                let ids = batch
-                    .iter()
-                    .map(|(record, _)| record.id)
-                    .collect::<Vec<_>>();
-                queue.mark_retry(&ids, "SECURITY_V2_LEASE_REQUIRED", now, None)?;
-                summary.retrying += ids.len();
+            if problem_code.as_deref() == Some("SECURITY_V2_LEASE_REQUIRED") {
+                retry_batch(
+                    queue,
+                    &batch,
+                    "SECURITY_V2_LEASE_REQUIRED",
+                    now,
+                    None,
+                    &mut summary,
+                )?;
+                continue;
+            }
+            if response.status >= 500 {
+                retry_batch(queue, &batch, "server_unavailable", now, None, &mut summary)?;
                 continue;
             }
             if response.status != 200
@@ -184,21 +182,11 @@ where
                 continue;
             }
             if response.status != 200 {
-                let ids = batch
-                    .iter()
-                    .map(|(record, _)| record.id)
-                    .collect::<Vec<_>>();
-                queue.mark_retry(&ids, "invalid_response", now, None)?;
-                summary.retrying += ids.len();
+                retry_batch(queue, &batch, "invalid_response", now, None, &mut summary)?;
                 continue;
             }
             let Ok(envelope) = serde_json::from_str::<ResultEnvelope>(&response.body) else {
-                let ids = batch
-                    .iter()
-                    .map(|(record, _)| record.id)
-                    .collect::<Vec<_>>();
-                queue.mark_retry(&ids, "invalid_response", now, None)?;
-                summary.retrying += ids.len();
+                retry_batch(queue, &batch, "invalid_response", now, None, &mut summary)?;
                 continue;
             };
             if envelope.schema_version != "trackai.security-upload-result/2"
@@ -215,17 +203,15 @@ where
                             )
                     })
             {
-                let ids = batch
-                    .iter()
-                    .map(|(record, _)| record.id)
-                    .collect::<Vec<_>>();
-                queue.mark_retry(&ids, "invalid_response", now, None)?;
-                summary.retrying += ids.len();
+                retry_batch(queue, &batch, "invalid_response", now, None, &mut summary)?;
                 continue;
             }
             if has_numbat {
                 queue.record_upload_ack(now)?;
             }
+            // The server answered: rows parked while it was unreachable get
+            // their one revival cycle, in their original queue order.
+            queue.revive_unreachable_parked()?;
             for (result, (record, value)) in envelope.results.iter().zip(batch.iter()) {
                 match (result.result.as_str(), result.code.as_deref()) {
                     ("accepted" | "duplicate", None) => {
@@ -234,13 +220,13 @@ where
                     }
                     ("rejected", Some("SECURITY_V2_FIELD_NOT_PERMITTED")) => {
                         let Some(current) = leases.current() else {
-                            queue.mark_retry(
-                                &[record.id],
+                            retry_one(
+                                queue,
+                                record,
                                 "SECURITY_V2_LEASE_REQUIRED",
                                 now,
-                                None,
+                                &mut summary,
                             )?;
-                            summary.retrying += 1;
                             continue;
                         };
                         if let Some(minimized) = minimize_queued(value, &current.data_settings) {
@@ -274,8 +260,7 @@ where
                         summary.dropped += 1;
                     }
                     _ => {
-                        queue.mark_retry(&[record.id], "invalid_response", now, None)?;
-                        summary.retrying += 1;
+                        retry_one(queue, record, "invalid_response", now, &mut summary)?;
                     }
                 }
             }
@@ -284,11 +269,41 @@ where
     Ok(summary)
 }
 
-fn is_numbat_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "finding" | "enforcement" | "indicator" | "permission_event" | "scan_summary"
-    )
+fn retry_batch(
+    queue: &mut SecurityRecordQueue,
+    batch: &[ParsedQueuedRecord],
+    code: &str,
+    now: u64,
+    retry_after: Option<u64>,
+    summary: &mut SecurityFlushResult,
+) -> Result<(), GitAiError> {
+    let ids = batch
+        .iter()
+        .map(|(record, _)| record.id)
+        .collect::<Vec<_>>();
+    let finalized = queue.mark_retry(&ids, code, now, retry_after)?;
+    if batch.iter().any(|(record, _)| is_numbat_kind(&record.kind)) {
+        queue.record_delivery_failure(now)?;
+    }
+    summary.retrying += ids.len() - finalized;
+    summary.dropped += finalized;
+    Ok(())
+}
+
+fn retry_one(
+    queue: &mut SecurityRecordQueue,
+    record: &QueuedSecurityRecord,
+    code: &str,
+    now: u64,
+    summary: &mut SecurityFlushResult,
+) -> Result<(), GitAiError> {
+    let finalized = queue.mark_retry(&[record.id], code, now, None)?;
+    if is_numbat_kind(&record.kind) {
+        queue.record_delivery_failure(now)?;
+    }
+    summary.retrying += 1 - finalized;
+    summary.dropped += finalized;
+    Ok(())
 }
 
 fn split_batches(
@@ -731,5 +746,217 @@ mod tests {
         assert_eq!(result.retrying, 0);
         assert!(queue.dequeue_pending(500, 10_000).unwrap().is_empty());
         assert_eq!(queue.counter("terminal:SECURITY_V2_PAYLOAD_TOO_LARGE"), 1);
+    }
+
+    fn accept_all(body: &Value) -> UploadHttpResponse {
+        let results = body["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| json!({"record_id":record["record_id"],"result":"accepted"}))
+            .collect::<Vec<_>>();
+        UploadHttpResponse {
+            status: 200,
+            retry_after_seconds: None,
+            body: json!({"schema_version":"trackai.security-upload-result/2","results":results})
+                .to_string(),
+        }
+    }
+
+    fn fail_until_exhausted(
+        queue: &mut SecurityRecordQueue,
+        start: u64,
+        mut response: impl FnMut() -> Result<UploadHttpResponse, GitAiError>,
+    ) -> (u64, SecurityFlushResult) {
+        let mut now = start;
+        let mut last = SecurityFlushResult::default();
+        for _ in 0..6 {
+            now += 10_000;
+            last = flush_security_records_with(
+                queue,
+                &Lease(SecurityDataSettings::ALL_OFF),
+                now,
+                |_| Some("credential".into()),
+                |_, _, _| response(),
+            )
+            .unwrap();
+        }
+        (now, last)
+    }
+
+    fn extra_finding(queue: &SecurityRecordQueue, index: u64, at: u64) -> String {
+        let record_id = format!("sha256:{index:064x}");
+        let record = ProjectedRecord {
+            kind: "finding".into(),
+            record_id: record_id.clone(),
+            lease_id: "lease".into(),
+            json: json!({"kind":"finding","record_id":record_id}),
+        };
+        queue.enqueue_generated(&record, &binding(), at).unwrap();
+        record_id
+    }
+
+    #[test]
+    fn transport_parked_rows_get_one_revival_cycle_after_the_server_returns() {
+        let (_temp, mut queue) =
+            queue_with(vec![json!({"kind":"finding"}), json!({"kind":"finding"})]);
+        let (now, _) = fail_until_exhausted(&mut queue, 10, || {
+            Err(GitAiError::Generic("offline".into()))
+        });
+        assert!(
+            queue
+                .dequeue_pending(500, u64::MAX >> 2)
+                .unwrap()
+                .is_empty()
+        );
+        let evidence = queue.health_evidence().unwrap();
+        assert_eq!(evidence.parked_numbat_rows, 2);
+        assert_eq!(
+            queue.counter("exhausted:transport"),
+            0,
+            "parked, not dropped"
+        );
+
+        // The server is back: a newer row is delivered, which revives both.
+        let newer = extra_finding(&queue, 9, now);
+        let mut sent = Vec::new();
+        let mut deliver = |queue: &mut SecurityRecordQueue, now: u64| {
+            flush_security_records_with(
+                queue,
+                &Lease(SecurityDataSettings::ALL_OFF),
+                now,
+                |_| Some("credential".into()),
+                |_, _, body| {
+                    sent.push(
+                        body["records"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|record| record["record_id"].as_str().unwrap().to_string())
+                            .collect::<Vec<_>>(),
+                    );
+                    Ok(accept_all(body))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(deliver(&mut queue, now + 1).delivered, 1);
+        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 0);
+        assert_eq!(deliver(&mut queue, now + 2).delivered, 2);
+        assert_eq!(
+            sent,
+            vec![
+                vec![newer],
+                vec![format!("sha256:{:064x}", 0), format!("sha256:{:064x}", 1)]
+            ],
+            "revived rows keep their original order and IDs"
+        );
+        assert!(
+            queue
+                .dequeue_pending(500, u64::MAX >> 2)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_revived_row_that_parks_again_stays_as_reported_backlog() {
+        let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
+        let offline = || Err(GitAiError::Generic("offline".into()));
+        let (now, _) = fail_until_exhausted(&mut queue, 10, offline);
+        assert_eq!(queue.revive_unreachable_parked().unwrap(), 1);
+        let (now, _) = fail_until_exhausted(&mut queue, now, offline);
+        assert_eq!(
+            queue.revive_unreachable_parked().unwrap(),
+            0,
+            "one cycle only"
+        );
+
+        extra_finding(&queue, 9, now);
+        let result = flush_security_records_with(
+            &mut queue,
+            &Lease(SecurityDataSettings::ALL_OFF),
+            now + 1,
+            |_| Some("credential".into()),
+            |_, _, body| Ok(accept_all(body)),
+        )
+        .unwrap();
+        assert_eq!(result.delivered, 1);
+        let evidence = queue.health_evidence().unwrap();
+        assert_eq!(evidence.parked_numbat_rows, 1);
+        assert_eq!(
+            crate::security::health::forwarder_ack_state(
+                chrono::DateTime::from_timestamp(now as i64 + 1, 0).unwrap(),
+                &evidence
+            ),
+            crate::security::health::ForwarderAckState::Backlog { rows: 1 }
+        );
+    }
+
+    #[test]
+    fn rows_refused_until_attempts_run_out_reach_a_counted_final_state() {
+        for (status, body, code) in [
+            (
+                403,
+                json!({"code":"SECURITY_V2_LEASE_REQUIRED"}).to_string(),
+                "SECURITY_V2_LEASE_REQUIRED",
+            ),
+            (200, "not json".to_string(), "invalid_response"),
+        ] {
+            let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
+            let (_, last) = fail_until_exhausted(&mut queue, 10, || {
+                Ok(UploadHttpResponse {
+                    status,
+                    retry_after_seconds: None,
+                    body: body.clone(),
+                })
+            });
+            assert_eq!(last.dropped, 1, "{code}");
+            assert_eq!(last.retrying, 0, "{code}");
+            assert_eq!(queue.counter(&format!("exhausted:{code}")), 1);
+            let evidence = queue.health_evidence().unwrap();
+            assert_eq!(evidence.oldest_numbat_queued_at, None);
+            assert_eq!(
+                evidence.last_refusal_code.as_deref(),
+                Some(format!("exhausted:{code}").as_str())
+            );
+            assert_eq!(queue.revive_unreachable_parked().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn server_errors_park_as_unreachable_not_as_lease_required() {
+        let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
+        fail_until_exhausted(&mut queue, 10, || {
+            Ok(UploadHttpResponse {
+                status: 503,
+                retry_after_seconds: None,
+                body: "{}".into(),
+            })
+        });
+        assert_eq!(queue.counter("exhausted:server_unavailable"), 0);
+        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 1);
+        assert_eq!(queue.revive_unreachable_parked().unwrap(), 1);
+    }
+
+    #[test]
+    fn unavailable_credential_sends_nothing_and_keeps_rows_in_place() {
+        let (_temp, mut queue) = queue_with(vec![json!({"kind":"finding"})]);
+        let result = flush_security_records_with(
+            &mut queue,
+            &Lease(SecurityDataSettings::ALL_OFF),
+            10,
+            |_| None,
+            |_, _, _| unreachable!("no credential means no upload"),
+        )
+        .unwrap();
+        assert_eq!(result.dropped, 0);
+        assert_eq!(queue.counter("terminal:credential_unavailable"), 0);
+        let evidence = queue.health_evidence().unwrap();
+        assert_eq!(evidence.last_failure_at, Some(10));
+        assert_eq!(evidence.undelivered_numbat_rows, 0, "no attempt is counted");
+        let rows = queue.dequeue_pending(500, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attempts, 0);
     }
 }

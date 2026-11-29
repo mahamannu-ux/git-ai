@@ -948,9 +948,7 @@ fn macos_postinstall_registers_login_start_for_the_console_user() {
     fs::remove_file(&calls).unwrap();
     let missing = run();
     assert!(!missing.status.success());
-    assert!(
-        String::from_utf8_lossy(&missing.stderr).contains("login-start script is missing")
-    );
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("login-start script is missing"));
     assert!(!calls.exists(), "nothing may run before the package checks");
 }
 

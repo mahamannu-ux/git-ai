@@ -16,6 +16,16 @@ use std::path::{Path, PathBuf};
 const MAX_ATTEMPTS: u32 = 6;
 /// How long a tool call or a permission request waits for its answer.
 const TOOL_CALL_DAYS: i64 = 7;
+/// Failure codes that mean the server could not be reached or asked us to come
+/// back later. Rows parked on these get one more retry cycle once a later
+/// delivery succeeds; every other code is final when its attempts run out.
+const UNREACHABLE_CODES: [&str; 3] = [
+    "transport",
+    "server_unavailable",
+    "SECURITY_V2_RATE_LIMITED",
+];
+const NUMBAT_KINDS_SQL: &str =
+    "kind IN ('finding','enforcement','indicator','permission_event','scan_summary')";
 const PROCESSING_LOCK_TIMEOUT_SECS: u64 = 10 * 60;
 pub(crate) const FIRST_RETRY_DELAY_SECS: u64 = 60;
 
@@ -68,6 +78,15 @@ pub struct SecurityHealthEvidence {
     pub last_refusal_at: Option<i64>,
     pub last_refusal_code: Option<String>,
     pub oldest_numbat_queued_at: Option<i64>,
+    /// Last time delivery of a Numbat row failed without a server verdict
+    /// (unreachable, rate limited, unreadable response, credential locked).
+    pub last_failure_at: Option<i64>,
+    /// Numbat rows with at least one failed delivery attempt still queued,
+    /// including parked rows.
+    pub undelivered_numbat_rows: u64,
+    /// Numbat rows whose attempts are exhausted; they wait for a revival
+    /// cycle or stay as a reported backlog.
+    pub parked_numbat_rows: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -129,6 +148,18 @@ impl SecurityRecordQueue {
             );
             "#,
         )?;
+        add_column_if_missing(
+            &connection,
+            "security_record_queue",
+            "revived",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        add_column_if_missing(
+            &connection,
+            "security_health_metadata",
+            "last_failure_at",
+            "INTEGER",
+        )?;
         let legacy_exists = connection
             .query_row(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='security_finding_queue'",
@@ -167,7 +198,7 @@ impl SecurityRecordQueue {
             .connection
             .query_row(
                 "SELECT last_valid_record_at,last_rejected_record_at,last_acked_at,
-                    last_refusal_at,last_refusal_code
+                    last_refusal_at,last_refusal_code,last_failure_at
                FROM security_health_metadata WHERE singleton=1",
                 [],
                 |row| {
@@ -177,18 +208,32 @@ impl SecurityRecordQueue {
                         last_acked_at: row.get(2)?,
                         last_refusal_at: row.get(3)?,
                         last_refusal_code: row.get(4)?,
-                        oldest_numbat_queued_at: None,
+                        last_failure_at: row.get(5)?,
+                        ..Default::default()
                     })
                 },
             )
             .optional()?
             .unwrap_or_default();
-        evidence.oldest_numbat_queued_at = self.connection.query_row(
-            "SELECT MIN(queued_at) FROM security_record_queue
-             WHERE kind IN ('finding','enforcement','indicator','permission_event','scan_summary')",
-            [],
-            |row| row.get(0),
+        let (oldest, undelivered, parked) = self.connection.query_row(
+            &format!(
+                "SELECT MIN(queued_at),
+                        COALESCE(SUM(attempts>0),0),
+                        COALESCE(SUM(attempts>=?1),0)
+                   FROM security_record_queue WHERE {NUMBAT_KINDS_SQL}"
+            ),
+            params![i64::from(MAX_ATTEMPTS)],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )?;
+        evidence.oldest_numbat_queued_at = oldest;
+        evidence.undelivered_numbat_rows = undelivered.max(0) as u64;
+        evidence.parked_numbat_rows = parked.max(0) as u64;
         Ok(evidence)
     }
 
@@ -199,6 +244,51 @@ impl SecurityRecordQueue {
                last_refusal_at=NULL,last_refusal_code=NULL",
             params![sql_i64(now, "timestamp")?],
         )?;
+        Ok(())
+    }
+
+    /// Delivery failed without a server verdict. Feeds `forwarder_ack=failed`
+    /// until a later acknowledgement.
+    pub fn record_delivery_failure(&self, now: u64) -> Result<(), GitAiError> {
+        self.connection.execute(
+            "INSERT INTO security_health_metadata(singleton,last_failure_at) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET last_failure_at=excluded.last_failure_at",
+            params![sql_i64(now, "timestamp")?],
+        )?;
+        Ok(())
+    }
+
+    /// The server was reached and answered a batch: give rows parked on an
+    /// unreachable server one more full retry cycle. A row is revived at most
+    /// once, and keeps its original queue position (`next_retry_at` returns to
+    /// `queued_at`). Returns the number of revived rows.
+    pub fn revive_unreachable_parked(&self) -> Result<usize, GitAiError> {
+        let revived = self.connection.execute(
+            "UPDATE security_record_queue
+                SET attempts=0,next_retry_at=queued_at,revived=1
+              WHERE attempts>=?1 AND revived=0 AND last_error_code IN (?2,?3,?4)",
+            params![
+                i64::from(MAX_ATTEMPTS),
+                UNREACHABLE_CODES[0],
+                UNREACHABLE_CODES[1],
+                UNREACHABLE_CODES[2]
+            ],
+        )?;
+        Ok(revived)
+    }
+
+    /// Return dequeued rows to the queue untouched: no attempt is counted and
+    /// their position is kept. Used when delivery cannot start at all (no
+    /// usable credential), which says nothing about the records themselves.
+    pub fn release(&mut self, ids: &[i64]) -> Result<(), GitAiError> {
+        let tx = self.connection.transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE security_record_queue SET processing_started_at=NULL WHERE id=?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -579,21 +669,35 @@ impl SecurityRecordQueue {
         Ok(())
     }
 
+    /// Count one failed attempt and schedule the next. When the attempts run
+    /// out, a row that failed on an unreachable server parks (it may be
+    /// revived once); any other row reaches its final state: it is deleted and
+    /// counted as `exhausted:<code>`, and a Numbat row records a refusal.
+    /// Returns the number of rows finalized.
     pub fn mark_retry(
         &mut self,
         ids: &[i64],
         code: &str,
         failed_at: u64,
         retry_after: Option<u64>,
-    ) -> Result<(), GitAiError> {
+    ) -> Result<usize, GitAiError> {
+        let final_when_exhausted = !UNREACHABLE_CODES.contains(&code);
         let failed_at = sql_i64(failed_at, "timestamp")?;
         let tx = self.connection.transaction()?;
+        let mut finalized = 0_usize;
+        let mut finalized_numbat = false;
         for id in ids {
-            let attempts: i64 = tx.query_row(
-                "SELECT attempts FROM security_record_queue WHERE id=?1",
+            let (attempts, kind): (i64, String) = tx.query_row(
+                "SELECT attempts,kind FROM security_record_queue WHERE id=?1",
                 params![id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
+            if final_when_exhausted && attempts + 1 >= i64::from(MAX_ATTEMPTS) {
+                tx.execute("DELETE FROM security_record_queue WHERE id=?1", params![id])?;
+                finalized += 1;
+                finalized_numbat |= is_numbat_kind(&kind);
+                continue;
+            }
             let delay = retry_after.unwrap_or_else(|| {
                 FIRST_RETRY_DELAY_SECS.saturating_mul(1_u64 << attempts.clamp(0, 5) as u32)
             });
@@ -603,8 +707,26 @@ impl SecurityRecordQueue {
                 params![failed_at.saturating_add(delay as i64), code, id],
             )?;
         }
+        if finalized > 0 {
+            tx.execute(
+                "INSERT INTO security_shipper_counters(name,value) VALUES(?1,?2)
+                 ON CONFLICT(name) DO UPDATE SET value=value+excluded.value",
+                params![
+                    format!("exhausted:{code}"),
+                    sql_i64(finalized as u64, "counter")?
+                ],
+            )?;
+        }
+        if finalized_numbat {
+            tx.execute(
+                "INSERT INTO security_health_metadata(singleton,last_refusal_at,last_refusal_code) VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET
+                   last_refusal_at=excluded.last_refusal_at,last_refusal_code=excluded.last_refusal_code",
+                params![failed_at, format!("exhausted:{code}")],
+            )?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(finalized)
     }
 
     pub fn replace_projection(
@@ -680,6 +802,33 @@ fn add_counters(
              ON CONFLICT(name) DO UPDATE SET value=value+excluded.value",
             params![name, sql_i64(*value, "counter")?],
         )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn is_numbat_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "finding" | "enforcement" | "indicator" | "permission_event" | "scan_summary"
+    )
+}
+
+fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), GitAiError> {
+    let exists = connection
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|name| name == column);
+    if !exists {
+        connection.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))?;
     }
     Ok(())
 }
@@ -904,5 +1053,45 @@ mod tests {
         let evidence = queue.health_evidence().unwrap();
         assert_eq!(evidence.last_acked_at, Some(102));
         assert_eq!(evidence.last_refusal_code, None);
+    }
+
+    #[test]
+    fn existing_queue_gains_revival_and_failure_columns_without_losing_rows() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("queue.db");
+        let connection = crate::sqlite::open_with_memory_limits(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE security_record_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+                    record_id TEXT NOT NULL UNIQUE, projection_json TEXT NOT NULL,
+                    lease_id TEXT NOT NULL, queued_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL,
+                    processing_started_at INTEGER, last_error_code TEXT,
+                    delivery_tenant_id TEXT NOT NULL, delivery_api_base_url TEXT NOT NULL,
+                    delivery_credential_key_id TEXT NOT NULL);
+                 CREATE TABLE security_health_metadata (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    last_valid_record_at INTEGER, last_rejected_record_at INTEGER,
+                    last_acked_at INTEGER, last_refusal_at INTEGER, last_refusal_code TEXT);
+                 INSERT INTO security_record_queue VALUES
+                    (1,'finding','r1','{}','lease',5,6,9999,NULL,'transport','t','https://x','k');",
+            )
+            .unwrap();
+        drop(connection);
+        let queue = SecurityRecordQueue::open_at_path(&path).unwrap();
+        assert_eq!(queue.health_evidence().unwrap().parked_numbat_rows, 1);
+        assert_eq!(queue.revive_unreachable_parked().unwrap(), 1);
+        queue.record_delivery_failure(7).unwrap();
+        assert_eq!(queue.health_evidence().unwrap().last_failure_at, Some(7));
+        drop(queue);
+        // Reopening is idempotent.
+        assert_eq!(
+            SecurityRecordQueue::open_at_path(&path)
+                .unwrap()
+                .revive_unreachable_parked()
+                .unwrap(),
+            0
+        );
     }
 }
