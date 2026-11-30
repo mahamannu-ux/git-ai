@@ -69,6 +69,10 @@ pub struct DurableSecurityState {
     pub applied_bundle_bytes: Option<Vec<u8>>,
     #[serde(default)]
     pub acknowledgements: BTreeMap<String, PersistedAcknowledgement>,
+    /// Newest `issued_at` ever accepted. It survives a state reset, so a
+    /// replayed older lease can never be accepted again.
+    #[serde(default)]
+    pub newest_lease_issued_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub last_trusted: BTreeMap<String, TrustedDocumentRef>,
     pub trusted_time_floor: Option<String>,
@@ -171,8 +175,10 @@ impl LeaseStateStore {
     }
 
     pub fn discard_untrusted(&self) -> Result<(), GitAiError> {
+        let previous = self.snapshot();
         let empty = DurableSecurityState {
-            acknowledgements: self.snapshot().acknowledgements,
+            acknowledgements: previous.acknowledgements,
+            newest_lease_issued_at: previous.newest_lease_issued_at,
             ..Default::default()
         };
         self.write_atomic(&empty)?;
@@ -220,7 +226,12 @@ impl LeaseStateStore {
             .iter()
             .filter(|lease| lease.issued_at <= now)
             .max_by_key(|lease| lease.issued_at)?;
-        (lease.mode != LeaseMode::Off && now < lease.expires_at).then(|| lease.snapshot())
+        // Monitoring is active only while the lease's own bundle is applied:
+        // the placeholder rules never count as an active lease.
+        (lease.mode != LeaseMode::Off
+            && now < lease.expires_at
+            && state.applied_digest.as_deref() == Some(lease.bundle_digest.as_str()))
+        .then(|| lease.snapshot())
     }
 }
 
@@ -307,6 +318,7 @@ mod tests {
                 lease(1, 10, 80, LeaseMode::Monitor),
                 lease(2, 80, 200, LeaseMode::MonitorAndPilotBlock),
             ],
+            applied_digest: Some(format!("{:064x}", 2)),
             ..Default::default()
         };
         store
