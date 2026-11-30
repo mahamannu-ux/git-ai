@@ -11,3 +11,7 @@ The fixture contains no transcript, prompt, response, or secret content.
 `numbat scan --agent cursor --emit findings --rules-dir <placeholder> --output file`
 with `HOME` set to a temporary folder holding an empty `.cursor/projects`, run on
 2026-11-30 (exit code 1). The host name, user name and uid were redacted.
+
+`codex-no-root.ndjson` and `codex-no-root.stderr.ndjson` are the same command for
+`--agent codex` with an empty temporary `HOME` (no `.codex` folder at all), run on
+2026-11-30 (exit code 1). The host name, user name, uid and home path were redacted.

@@ -22,6 +22,14 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::pkcs8::DecodePublicKey;
 
+/// The Task15n live keys and offline root (Task15n handoff, gates 1 and 6): the
+/// fixtures must come from exactly these, not from any self-consistent key set.
+const ROOT_PIN: &str = "sha256:1a04c0b4ae4429fb81a2682653cba1b75d54f8628879360d5cd85ec57c7e105d";
+const POLICY_BUNDLE_KEYID: &str =
+    "sha256:ba2d7a652d95167b88706df1f1c2ffb79e9d8b28569fa7cf0c7348e6a0fb7cf6";
+const ACTIVATION_LEASE_KEYID: &str =
+    "sha256:798d56cf1082c59f43443e869afbeb63db848374ca84ce46d355949aa49e8f16";
+
 struct Fixtures {
     dir: PathBuf,
     signed_at: String,
@@ -44,6 +52,11 @@ fn fixture_dir() -> Option<PathBuf> {
 
 fn load() -> Option<Fixtures> {
     let Some(dir) = fixture_dir() else {
+        // Set TRACKAI_REQUIRE_KMS_FIXTURES=1 where the fixtures must be present.
+        assert!(
+            std::env::var_os("TRACKAI_REQUIRE_KMS_FIXTURES").is_none(),
+            "IT-T20f-02: live KMS fixtures are required but missing"
+        );
         eprintln!(
             "IT-T20f-02 skipped: no live KMS fixtures (tests/fixtures/kms-live, \
              $TRACKAI_KMS_FIXTURES or ~/AIProjects/_bundles/kms-fixtures). \
@@ -67,6 +80,35 @@ fn load() -> Option<Fixtures> {
         .collect();
     let roots = serde_json::from_slice(&fs::read(dir.join("root-documents.json")).unwrap())
         .expect("root-documents.json");
+    assert_eq!(pins, vec![ROOT_PIN.to_string()], "the Task15n root pin");
+    for (name, key_file, keyid, label) in [
+        (
+            "bundle.dsse.json",
+            "policy_bundle.spki.der",
+            POLICY_BUNDLE_KEYID,
+            "policy_bundle keyid",
+        ),
+        (
+            "lease.dsse.json",
+            "activation_lease.spki.der",
+            ACTIVATION_LEASE_KEYID,
+            "activation_lease keyid",
+        ),
+    ] {
+        let envelope: DsseEnvelope =
+            serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(envelope.signatures.len(), 1, "{name}");
+        assert_eq!(
+            envelope.signatures[0].keyid, keyid,
+            "{name}: signed by the Task15n KMS key"
+        );
+        assert_eq!(field(label), keyid, "{name}: README keyid");
+        assert_eq!(
+            git_ai::trust::documents::keyid_of(&fs::read(dir.join(key_file)).unwrap()),
+            keyid,
+            "{key_file}: SPKI hashes to the keyid"
+        );
+    }
     Some(Fixtures {
         dir,
         signed_at,

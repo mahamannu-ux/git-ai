@@ -821,6 +821,25 @@ mod tests {
         include_str!("../../tests/fixtures/numbat/cursor-no-history.stderr.ndjson");
 
     #[test]
+    fn numbats_real_no_root_output_is_an_empty_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("codex.ndjson");
+        let diagnostics = tmp.path().join("codex.stderr.ndjson");
+        fs::write(
+            &output,
+            include_str!("../../tests/fixtures/numbat/codex-no-root.ndjson"),
+        )
+        .unwrap();
+        fs::write(
+            &diagnostics,
+            include_str!("../../tests/fixtures/numbat/codex-no-root.stderr.ndjson"),
+        )
+        .unwrap();
+        assert!(no_artifacts_summary(&output, &diagnostics, "codex"));
+        assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
+    }
+
+    #[test]
     fn numbats_real_cursor_no_history_output_is_an_empty_scan() {
         let tmp = tempfile::tempdir().unwrap();
         let output = tmp.path().join("cursor.ndjson");

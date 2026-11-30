@@ -621,10 +621,7 @@ impl PolicyApplier<'_> {
         }
         // A replayed older lease never changes state or the applied rules, even
         // after a reset cleared the accepted history.
-        if before
-            .newest_lease_issued_at
-            .is_some_and(|newest| lease.issued_at < newest)
-        {
+        if newest_accepted_issued_at(&before, now).is_some_and(|newest| lease.issued_at < newest) {
             return Ok(RefreshOutcome::NoChange);
         }
         // Tolerate a small server-ahead clock skew when accepting a fresh lease.
@@ -1315,13 +1312,21 @@ impl StagedRules {
                         .and_then(|name| name.strip_prefix(".staging-"))
                         .ok_or_else(invalid_bundle)?
                 ));
+                // Two renames: `current` names this folder, so it is missing only
+                // between them. A failure puts the old folder back.
                 if let Err(error) = fs::rename(&self.final_dir, &replaced) {
                     self.remove_temporary();
                     return Err(error.into());
                 }
+                if let Err(error) = fs::rename(&self.version_dir, &self.final_dir) {
+                    let _ = fs::rename(&replaced, &self.final_dir);
+                    self.remove_temporary();
+                    return Err(error.into());
+                }
                 let _ = fs::remove_dir_all(&replaced).or_else(|_| fs::remove_file(&replaced));
+            } else {
+                fs::rename(&self.version_dir, &self.final_dir)?;
             }
-            fs::rename(&self.version_dir, &self.final_dir)?;
             if let Some(parent) = self.final_dir.parent()
                 && let Ok(directory) = fs::File::open(parent)
             {
@@ -1390,6 +1395,25 @@ fn advance_trust(state: &mut DurableSecurityState, verdict: TrustVerdict) {
     {
         state.trusted_time_floor = Some(time);
     }
+}
+
+/// The newest lease `issued_at` ever accepted: the persisted mark (which survives a
+/// state reset) or the accepted history (state written before the mark existed).
+/// A mark beyond the accepted-lease clock skew is corrupt and ignored, so a bad
+/// value can never block every future lease.
+fn newest_accepted_issued_at(
+    state: &DurableSecurityState,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let mark = state
+        .newest_lease_issued_at
+        .filter(|mark| *mark <= now + LEASE_CLOCK_SKEW);
+    let history = state
+        .accepted_leases
+        .iter()
+        .map(|lease| lease.issued_at)
+        .max();
+    mark.max(history)
 }
 
 fn acknowledgement(lease_id: &str, digest: &str, refusal: Option<RefusalCode>) -> Value {
@@ -2684,7 +2708,7 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_rules_never_count_as_an_active_lease() {
+    fn placeholder_rules_never_claim_an_applied_bundle() {
         let temp = tempfile::tempdir().unwrap();
         let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
         let checker = FakeChecker(RulesCheck::Passed);
@@ -2711,13 +2735,59 @@ mod tests {
                 .unwrap(),
             RefreshOutcome::Retry
         );
+        // Health reports the active bundle from rules/current, so the placeholder
+        // shows no active bundle, and nothing claims the bundle is applied.
         assert_eq!(current_link(temp.path()), PathBuf::from("placeholder"));
-        assert!(
-            state.current().is_none(),
-            "placeholder never activates monitoring"
-        );
+        assert!(state.snapshot().applied_digest.is_none());
         // Records already written under the lease keep their admission window.
         assert_eq!(state.lease_at(now).unwrap().lease_id, "lease-1");
+    }
+
+    #[test]
+    fn replay_guard_covers_state_written_before_the_mark_and_ignores_a_future_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, _) = fixture("machine-a", "monitor");
+        let checker = FakeChecker(RulesCheck::Passed);
+        let state = LeaseStateStore::load(temp.path());
+        let http = serving(&lease, Some(&bundle));
+        let trust = verifier(2);
+        applier(temp.path(), &state, &http, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+        let newer = relabeled(&lease, "lease-2", now - chrono::Duration::seconds(10));
+        let renew = serving(&newer, None);
+        let trust = verifier(1);
+        applier(temp.path(), &state, &renew, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+
+        // An older build wrote no mark: the accepted history still guards.
+        let mut upgraded = state.snapshot();
+        upgraded.newest_lease_issued_at = None;
+        state.replace(upgraded, now).unwrap();
+        let replay = serving(&lease, Some(&bundle));
+        let trust = verifier(1);
+        assert_eq!(
+            applier(temp.path(), &state, &replay, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::NoChange
+        );
+        assert_eq!(state.current().unwrap().lease_id, "lease-2");
+
+        // A corrupt mark far in the future never blocks a real lease.
+        state.discard_untrusted().unwrap();
+        let mut corrupt = state.snapshot();
+        corrupt.newest_lease_issued_at = Some(now + chrono::Duration::days(365));
+        state.replace(corrupt, now).unwrap();
+        let restore = serving(&newer, Some(&bundle));
+        let trust = verifier(2);
+        assert!(matches!(
+            applier(temp.path(), &state, &restore, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Applied { .. }
+        ));
     }
 
     #[test]
@@ -2754,6 +2824,7 @@ mod tests {
             RefreshOutcome::NoChange
         );
         assert!(state.current().is_none(), "no transient activation");
+        assert!(state.snapshot().accepted_leases.is_empty());
         assert_eq!(current_link(temp.path()), PathBuf::from("placeholder"));
         assert!(replay.posts.lock().unwrap().is_empty());
 

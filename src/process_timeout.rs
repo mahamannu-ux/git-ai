@@ -102,7 +102,12 @@ pub(crate) fn run_prepared_command_with_timeout(
     timeout: Duration,
     poll_interval: Duration,
 ) -> Result<TimedCommandOutput, String> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // No timed command reads input; a child in its own process group must never
+    // read the terminal either (it would stop on SIGTTIN until the timeout).
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // Lead a new process group so a timeout also stops the descendants a
     // shell wrapper starts without `exec` (an editor CLI's Electron child).
     #[cfg(unix)]

@@ -226,12 +226,7 @@ impl LeaseStateStore {
             .iter()
             .filter(|lease| lease.issued_at <= now)
             .max_by_key(|lease| lease.issued_at)?;
-        // Monitoring is active only while the lease's own bundle is applied:
-        // the placeholder rules never count as an active lease.
-        (lease.mode != LeaseMode::Off
-            && now < lease.expires_at
-            && state.applied_digest.as_deref() == Some(lease.bundle_digest.as_str()))
-        .then(|| lease.snapshot())
+        (lease.mode != LeaseMode::Off && now < lease.expires_at).then(|| lease.snapshot())
     }
 }
 
@@ -318,7 +313,6 @@ mod tests {
                 lease(1, 10, 80, LeaseMode::Monitor),
                 lease(2, 80, 200, LeaseMode::MonitorAndPilotBlock),
             ],
-            applied_digest: Some(format!("{:064x}", 2)),
             ..Default::default()
         };
         store
