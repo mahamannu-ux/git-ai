@@ -246,7 +246,9 @@ fn plain_install_hooks_preserves_the_invoking_user_home() {
         .env("GITAI_TEST_DB_PATH", &test_db)
         .env("GIT_CONFIG_GLOBAL", invoking_home.join(".gitconfig"))
         .env("GIT_AI_ALLOW_SUPERUSER", "1")
-        .env("GIT_AI_DEBUG", "0");
+        .env("GIT_AI_DEBUG", "0")
+        // An empty fake-editor folder: never run the host's Cursor or VS Code CLI.
+        .env("GIT_AI_TEST_EDITOR_CLI_DIR", repo.path().join("no-editors"));
     #[cfg(windows)]
     command
         .env("USERPROFILE", invoking_home)
@@ -295,7 +297,13 @@ fn install_hooks_detects_cline_from_vscode_server_extension_manifest() {
     .unwrap();
 
     let output = repo
-        .git_ai_command_without_pre_sync_for_test(&["install-hooks", "--dry-run"], &[])
+        .git_ai_command_without_pre_sync_for_test(
+            &["install-hooks", "--dry-run"],
+            &[(
+                "GIT_AI_TEST_EDITOR_CLI_DIR",
+                repo.path().join("no-editors").to_str().unwrap(),
+            )],
+        )
         .output()
         .expect("run git-ai install-hooks --dry-run");
     assert!(

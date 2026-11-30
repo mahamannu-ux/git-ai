@@ -100,10 +100,14 @@ fn git_ai_with_daemon_env(repo: &TestRepo, args: &[&str]) -> Result<String, Stri
         .to_string_lossy()
         .to_string();
     let trace_socket = daemon_trace_socket_path(repo).to_string_lossy().to_string();
+    // An empty fake-editor folder: install-hooks never runs the host's
+    // Cursor or VS Code CLI.
+    let no_editors = repo.path().join("no-editors").to_string_lossy().to_string();
     let envs = [
         ("GIT_AI_DAEMON_HOME", daemon_home.as_str()),
         ("GIT_AI_DAEMON_CONTROL_SOCKET", control_socket.as_str()),
         ("GIT_AI_DAEMON_TRACE_SOCKET", trace_socket.as_str()),
+        ("GIT_AI_TEST_EDITOR_CLI_DIR", no_editors.as_str()),
     ];
     repo.git_ai_with_env(args, &envs)
 }
