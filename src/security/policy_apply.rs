@@ -668,12 +668,10 @@ impl PolicyApplier<'_> {
             .accepted_leases
             .iter()
             .max_by_key(|entry| entry.issued_at)
+            && newest.signed_bytes == response.body
+            && (lease.mode == LeaseMode::Off || before.applied_digest.is_some())
         {
-            if newest.signed_bytes == response.body
-                && (lease.mode == LeaseMode::Off || before.applied_digest.is_some())
-            {
-                return Ok(RefreshOutcome::NoChange);
-            }
+            return Ok(RefreshOutcome::NoChange);
         }
         if lease.mode == LeaseMode::Off {
             return self.accept(lease, response.body, None, verdict, None, now);
