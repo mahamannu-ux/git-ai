@@ -1,0 +1,25 @@
+src/security/day_one_scan.rs
+  s_28abaa5ffddb89::t_f2899931414af9 191-192,196-210,213-239,804,817-934
+tests/fixtures/numbat/NOTICE.md
+  s_28abaa5ffddb89::t_e54463c4f7b541 7-13
+tests/fixtures/numbat/cursor-no-history.ndjson
+  s_28abaa5ffddb89::t_470aaf524df80c 1
+tests/fixtures/numbat/cursor-no-history.stderr.ndjson
+  s_28abaa5ffddb89::t_17ebd9e53b6d23 1-2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "5ddfe519cc23e28d6e545c9e1b492edf91151cab",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
