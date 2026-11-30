@@ -1,0 +1,21 @@
+src/security/lease_state.rs
+  s_28abaa5ffddb89::t_fa238efb38c253 72-75,178,180-181,229-234,321
+src/security/policy_apply.rs
+  s_28abaa5ffddb89::t_58c35646e59580 622-629,823-825,827-831,833-839,844,991,1031-1037,1139-1143,1310-1324,2031-2032,2041,2587-2773
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "5c045d4eb87cfb77e3edf9522b323e948bc93023",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
