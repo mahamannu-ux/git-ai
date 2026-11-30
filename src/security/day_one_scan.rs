@@ -188,24 +188,55 @@ fn no_artifacts_summary(output: &Path, diagnostics: &Path, agent: &str) -> bool 
 
     // Numbat@20a5a52:internal/output/output.go:228-242 sends file-sink
     // diagnostics to stderr, separately from the scan_summary file record.
+    // Only Numbat's two exact "nothing to scan" shapes count as an empty scan
+    // (cmd/numbat/scan.go:175 and :248-253); any other diagnostic is a failure.
     let Ok(file) = fs::File::open(diagnostics) else {
         return false;
     };
-    let mut lines = BufReader::new(file).lines();
-    let Some(Ok(line)) = lines.next() else {
-        return false;
-    };
-    let Ok(diagnostic) = serde_json::from_str::<Value>(&line) else {
-        return false;
-    };
-    lines.next().is_none()
-        && diagnostic.get("record_type").and_then(Value::as_str) == Some("diagnostic")
-        && diagnostic
+    let mut found = Vec::new();
+    for line in BufReader::new(file).lines().take(3) {
+        let Ok(line) = line else {
+            return false;
+        };
+        let Ok(diagnostic) = serde_json::from_str::<Value>(&line) else {
+            return false;
+        };
+        if diagnostic.get("record_type").and_then(Value::as_str) != Some("diagnostic") {
+            return false;
+        }
+        found.push(diagnostic);
+    }
+    let message = |diagnostic: &Value| {
+        diagnostic
             .get("message")
             .and_then(Value::as_str)
-            .is_some_and(|message| {
-                message.starts_with(&format!("no agent artifacts found for --agent {agent} "))
-            })
+            .map(str::to_owned)
+    };
+    let level = |diagnostic: &Value| {
+        diagnostic
+            .get("level")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    if summary.get("diagnostics").and_then(Value::as_u64) != Some(found.len() as u64) {
+        return false;
+    }
+    match found.as_slice() {
+        // No default root for the agent exists at all.
+        [only] => message(only).is_some_and(|message| {
+            message.starts_with(&format!("no agent artifacts found for --agent {agent} "))
+        }),
+        // The agent's root exists but holds no artifact (Cursor before its
+        // first agent transcript).
+        [notice, error] => {
+            level(notice).as_deref() == Some("info")
+                && message(notice).as_deref()
+                    == Some("scan complete: 0 discovered, 0 parsed, 0 findings")
+                && level(error).as_deref() == Some("error")
+                && message(error).as_deref() == Some("no agent artifacts found to scan")
+        }
+        _ => false,
+    }
 }
 
 fn queue_scan_file(
@@ -770,7 +801,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let output = tmp.path().join("scan.ndjson");
         let diagnostics = tmp.path().join("scan.stderr.ndjson");
-        fs::write(&output, "{\"record_type\":\"scan_summary\",\"status\":\"error\",\"artifacts_scanned\":0,\"findings_emitted\":0}\n").unwrap();
+        fs::write(&output, "{\"record_type\":\"scan_summary\",\"status\":\"error\",\"artifacts_scanned\":0,\"findings_emitted\":0,\"diagnostics\":1}\n").unwrap();
         fs::write(&diagnostics, "{\"record_type\":\"diagnostic\",\"message\":\"no agent artifacts found for --agent cursor under home\"}\n").unwrap();
         assert!(no_artifacts_summary(&output, &diagnostics, "cursor"));
         assert!(!no_artifacts_summary(&output, &diagnostics, "codex"));
@@ -782,5 +813,123 @@ mod tests {
         assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
         fs::write(&output, "{\"record_type\":\"finding\"}\n{\"record_type\":\"scan_summary\",\"status\":\"error\",\"artifacts_scanned\":0,\"findings_emitted\":0}\n").unwrap();
         assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
+    }
+
+    const CURSOR_NO_HISTORY: &str =
+        include_str!("../../tests/fixtures/numbat/cursor-no-history.ndjson");
+    const CURSOR_NO_HISTORY_STDERR: &str =
+        include_str!("../../tests/fixtures/numbat/cursor-no-history.stderr.ndjson");
+
+    #[test]
+    fn numbats_real_cursor_no_history_output_is_an_empty_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("cursor.ndjson");
+        let diagnostics = tmp.path().join("cursor.stderr.ndjson");
+        fs::write(&output, CURSOR_NO_HISTORY).unwrap();
+        fs::write(&diagnostics, CURSOR_NO_HISTORY_STDERR).unwrap();
+        assert!(no_artifacts_summary(&output, &diagnostics, "cursor"));
+
+        // Any other diagnostic, an extra one, or a changed count still fails.
+        let (notice, error) = CURSOR_NO_HISTORY_STDERR.split_once('\n').unwrap();
+        for stderr in [
+            format!(
+                "{notice}\n{}",
+                error.replace("no agent artifacts found to scan", "rule engine failed")
+            ),
+            format!(
+                "{notice}\n{error}{}\n",
+                notice.replace("\"info\"", "\"warn\"")
+            ),
+            format!(
+                "{}\n{error}",
+                notice.replace("0 discovered", "1 discovered")
+            ),
+            format!("{}\n{error}", notice.replace("\"info\"", "\"warn\"")),
+            error.to_string(),
+        ] {
+            fs::write(&diagnostics, stderr).unwrap();
+            assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
+        }
+        fs::write(&diagnostics, CURSOR_NO_HISTORY_STDERR).unwrap();
+        fs::write(
+            &output,
+            CURSOR_NO_HISTORY.replace("\"diagnostics\":2", "\"diagnostics\":3"),
+        )
+        .unwrap();
+        assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
+        fs::write(
+            &output,
+            CURSOR_NO_HISTORY.replace("\"artifacts_scanned\":0", "\"artifacts_scanned\":1"),
+        )
+        .unwrap();
+        assert!(!no_artifacts_summary(&output, &diagnostics, "cursor"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_without_history_completes_the_day_one_scan_on_the_first_attempt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let security = tmp.path().join("security");
+        let rules = security.join("rules");
+        fs::create_dir_all(rules.join("1-aaaaaaaaaaaa")).unwrap();
+        std::os::unix::fs::symlink("1-aaaaaaaaaaaa", rules.join("current")).unwrap();
+        let summary = tmp.path().join("cursor-summary.ndjson");
+        let stderr = tmp.path().join("cursor-stderr.ndjson");
+        fs::write(&summary, CURSOR_NO_HISTORY).unwrap();
+        fs::write(&stderr, CURSOR_NO_HISTORY_STDERR).unwrap();
+        let fake = tmp.path().join("fake-numbat");
+        fs::write(
+            &fake,
+            format!(
+                concat!(
+                    "#!/bin/sh\n",
+                    "for arg do output=$arg; done\n",
+                    "if [ \"$3\" = cursor ]; then cat '{}' >&2; cat '{}' > \"$output\"; exit 1; fi\n",
+                    "printf '%s\\n' '{{\"schema_version\":\"0.5.0\",\"record_type\":\"scan_summary\",\"run_id\":\"run-test\",\"status\":\"complete\",\"artifacts_scanned\":1,\"events_emitted\":0,\"findings_emitted\":0,\"indicators_emitted\":0,\"diagnostics\":0}}' > \"$output\"\n"
+                ),
+                stderr.display(),
+                summary.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let context =
+            LeaseStateStore::from_state(&security, state(Utc::now(), LeaseMode::Monitor, true));
+        run_once(
+            &fake,
+            tmp.path(),
+            &context,
+            &binding(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let marker: Value =
+            serde_json::from_slice(&fs::read(security.join("day-one-scan-done")).unwrap()).unwrap();
+        assert_eq!(marker["partial"], Value::Bool(false));
+        assert!(!security.join("day-one-scan-attempts").exists());
+        let database =
+            crate::sqlite::open_with_memory_limits(tmp.path().join("security-findings.db"))
+                .unwrap();
+        let count: i64 = database
+            .query_row("SELECT count(*) FROM security_record_queue", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            count, 5,
+            "one summary per managed agent, including Cursor's"
+        );
+        let queued: String = database
+            .query_row(
+                "SELECT group_concat(projection_json, ' ') FROM security_record_queue",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(queued.contains("scan_summary") || queued.contains("summary"));
+        assert!(
+            !queued.contains("no agent artifacts"),
+            "diagnostic text is never queued"
+        );
     }
 }

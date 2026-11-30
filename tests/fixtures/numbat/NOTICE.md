@@ -4,3 +4,10 @@
 Numbat commit `20a5a52`, built and run on a developer Mac on 2026-10-20.
 Numbat is licensed under Apache-2.0. The home path was redacted to `~`.
 The fixture contains no transcript, prompt, response, or secret content.
+
+`cursor-no-history.ndjson` (the `--output-file` record) and
+`cursor-no-history.stderr.ndjson` (stderr) are the output of the installed
+`numbat v0.2.0-trackai.1` (commit `20a5a52`) for
+`numbat scan --agent cursor --emit findings --rules-dir <placeholder> --output file`
+with `HOME` set to a temporary folder holding an empty `.cursor/projects`, run on
+2026-11-30 (exit code 1). The host name, user name and uid were redacted.
