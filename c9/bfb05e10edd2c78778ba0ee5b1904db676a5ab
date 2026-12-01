@@ -1,0 +1,19 @@
+src/authorship/virtual_attribution.rs
+  s_1c558c3259dce7::t_ae78989fce5642 19-92,2489-2502
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "c9bfb05e10edd2c78778ba0ee5b1904db676a5ab",
+  "prompts": {},
+  "sessions": {
+    "s_1c558c3259dce7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019f8177-5c70-7613-8178-ce2b05dbdb8e",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
