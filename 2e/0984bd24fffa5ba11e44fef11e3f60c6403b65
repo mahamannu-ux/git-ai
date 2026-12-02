@@ -1,0 +1,37 @@
+.github/workflows/opencode-type-check.yml
+  s_52a184e57c0337::t_31246fd755380a 25-26,41-43
+agent-support/opencode/git-ai.ts
+  s_52a184e57c0337::t_97a936c818aae7 5-12,23,26,34-38,86-100,104,166-170,174-175,232-238,240-246,252-258,260-267,271-280,282,284-288,292-295,301-313,316-354,478-489,491,493-506,508-510,512-518,520-532,534-538,540-544,548-564,566-582,585-625,627-636,638-643,645-647,649-657,659-673,677-682
+agent-support/opencode/package-lock.json
+  s_52a184e57c0337::t_2effc65fd6a98e 12,21,30-550,558,572,586,600,614,628,635-640,642-646,648-649,652-657,659-697,700-703,705-1884,1889-3222,3224-3243,3245-3264,3267,3270-3564,3566-3625,3627-3644,3646-3647,3650-3654,3657-3662,3665-3669,3672-3674,3677,3680-3685,3687-3709,3711-3713,3715,3718-3734,3736-3750,3752-3760,3762-3773,3775-3779,3782-3786,3789,3791-3792,3794-3795,3798-3803,3806,3808-3809,3812-3816,3822-3837,3839-3843,3846-3847,3850-3853,3856,3858-3861,3863,3866-3877,3879-3883,3885,3902-3911,3919-3950,3952-3953,3960,3972-4026,4029,4032-4112,4119
+agent-support/opencode/package.json
+  s_52a184e57c0337::t_1184fe791a6d83 8-9,12
+agent-support/opencode/plugin.test.mjs
+  s_52a184e57c0337::t_fdf764022c9ebb 1-335
+src/mdm/agents/opencode.rs
+  s_52a184e57c0337::t_0af5412f8e9f0d 302-310
+tests/fixtures/opencode-plugin-harness.mjs
+  s_52a184e57c0337::t_fa240babaa813d 1-120
+tests/integration/opencode.rs
+  s_52a184e57c0337::t_e105990f45a33f 2-4,682-959
+tests/integration/repos/test_file.rs
+  s_52a184e57c0337::t_1c9d0c2bbbddcd 16
+tests/integration/repos/test_repo.rs
+  s_52a184e57c0337::t_386e888f341d2c 2514-2517
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "2e0984bd24fffa5ba11e44fef11e3f60c6403b65",
+  "prompts": {},
+  "sessions": {
+    "s_52a184e57c0337": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b490e62-f4c3-463c-ad4a-14d479930670",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
