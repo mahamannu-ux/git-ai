@@ -1,0 +1,19 @@
+src/streams/model_extraction.rs
+  s_52a184e57c0337::t_f562b607487b7e 27-30,229-278,1575-1680
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "ff36ec697cc054e18ff6cb7ee917673998a01777",
+  "prompts": {},
+  "sessions": {
+    "s_52a184e57c0337": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b490e62-f4c3-463c-ad4a-14d479930670",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
