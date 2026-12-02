@@ -1,0 +1,25 @@
+src/commands/checkpoint_agent/orchestrator.rs
+  s_52a184e57c0337::t_f1d94a93e6565e 54-64,206-210,237,244-275,283-293,309
+src/commands/checkpoint_agent/presets/codex.rs
+  s_52a184e57c0337::t_bc9f658dd4051d 99-103,579-596
+tests/integration/checkpoint_debug_log.rs
+  s_52a184e57c0337::t_9a280dd676d7f1 95-141
+tests/integration/codex.rs
+  s_52a184e57c0337::t_26401e637aa319 1516-1549,1572
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "3514edecd93d50c09dfd1bf52af399b22865a1f2",
+  "prompts": {},
+  "sessions": {
+    "s_52a184e57c0337": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b490e62-f4c3-463c-ad4a-14d479930670",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
