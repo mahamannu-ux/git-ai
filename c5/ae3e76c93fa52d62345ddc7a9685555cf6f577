@@ -1,0 +1,25 @@
+src/commands/checkpoint_agent/presets/github_copilot/cli.rs
+  s_52a184e57c0337::t_81b7b81c94fe8a 10,54-57,64,88,160
+src/streams/agents/copilot_cli.rs
+  s_52a184e57c0337::t_5768dafee86047 7,32-56,107-108,112,198-228
+src/streams/agents/mod.rs
+  s_52a184e57c0337::t_1e48222c0a3eee 6
+tests/integration/github_copilot_integration.rs
+  s_52a184e57c0337::t_d63963c2a287fd 556-642,653-654
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "c5ae3e76c93fa52d62345ddc7a9685555cf6f577",
+  "prompts": {},
+  "sessions": {
+    "s_52a184e57c0337": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b490e62-f4c3-463c-ad4a-14d479930670",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
