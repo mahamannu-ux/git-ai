@@ -1,0 +1,21 @@
+tests/integration/github_copilot_integration.rs
+  s_c0778de7473a5e::t_fe5d3df4385634 519-547
+src/streams/model_extraction.rs
+  s_c0778de7473a5e::t_d9e78c266b811b 44,976,978,1736,1739-1745
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "43d4ffeda71390f84dedefb4c3c55809bb2e3486",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
