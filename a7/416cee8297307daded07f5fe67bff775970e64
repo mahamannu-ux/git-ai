@@ -1,0 +1,45 @@
+src/commands/checkpoint_agent/bash_tool.rs
+  s_c0778de7473a5e::t_2d9e02b805e8c8 1020-1023,1029
+src/commands/checkpoint_agent/orchestrator.rs
+  s_c0778de7473a5e::t_e83171f987389f 379
+src/commands/checkpoint_agent/presets/antigravity.rs
+  s_c0778de7473a5e::t_ff3883c4cebea1 33
+src/commands/checkpoint_agent/presets/claude.rs
+  s_c0778de7473a5e::t_d7642e066694d6 70
+src/commands/checkpoint_agent/presets/mod.rs
+  s_c0778de7473a5e::t_6838b0fe4e3717 83-85
+src/daemon.rs
+  s_c0778de7473a5e::t_ac21679618fc18 8063-8066,8068-8071
+src/daemon/control_api.rs
+  s_c0778de7473a5e::t_6b8ad02e2ada1c 109-113
+src/daemon/stream_worker.rs
+  s_c0778de7473a5e::t_67a9475c7488e8 19,321-325,341-345,366-367,399,687-714,718-721,724-726,786-800
+src/mdm/agents/cursor.rs
+  s_c0778de7473a5e::t_6b351a3713dade 16-19,88-100,102,106-107,142-143,158,167,256,410,483,555,610-611
+src/streams/agents/mod.rs
+  s_c0778de7473a5e::t_de387929596041 9
+tests/integration/main.rs
+  s_c0778de7473a5e::t_81538726bb3695 57
+src/commands/checkpoint_agent/presets/cursor.rs
+  s_c0778de7473a5e::t_0e9c8bef17dee6 4,10-11,64-84,88,136-137,152-153
+src/streams/agents/cursor.rs
+  s_c0778de7473a5e::t_788ea3cd270d3a 12-49,264
+tests/integration/cursor_capture.rs
+  s_c0778de7473a5e::t_56990992aacd7c 1-232
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "a7416cee8297307daded07f5fe67bff775970e64",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
