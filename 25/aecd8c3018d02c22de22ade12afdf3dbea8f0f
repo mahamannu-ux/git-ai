@@ -1,0 +1,25 @@
+.gitattributes
+  s_c0778de7473a5e::t_e8570706a1ebd8 1-2
+tests/integration/repos/test_repo.rs
+  s_c0778de7473a5e::t_9dc0d881f72f82 230-235,497-502
+tests/integration/streams_e2e.rs
+  s_c0778de7473a5e::t_722bdf0d043512 792,799
+tests/integration/transcript_catch_up.rs
+  s_c0778de7473a5e::t_71c1cc782caa6a 6,148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "25aecd8c3018d02c22de22ade12afdf3dbea8f0f",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
