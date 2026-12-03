@@ -1,0 +1,86 @@
+src/authorship/attribution_tracker.rs
+  s_8ce84f896ccfb6::t_73dc643acdbc48 10,574-587,614,624-626,1200-1259,2812-2932
+tests/integration/amend.rs
+  s_8ce84f896ccfb6::t_39120b7f883cea 108,299-300,346,398,407-408,450
+tests/integration/cherry_pick.rs
+  s_8ce84f896ccfb6::t_e1e6b87c99b842 451
+  s_8ce84f896ccfb6::t_2b96b3f6b4507f 37,47-48,520,652,698-699,704,826-827,1034,1072
+tests/integration/final_newline.rs
+  s_8ce84f896ccfb6::t_38399e9e469a8a 1-93,96-102,185-191,198
+tests/integration/github_copilot_integration.rs
+  s_8ce84f896ccfb6::t_c872ad762e7ceb 144-145
+tests/integration/main.rs
+  s_8ce84f896ccfb6::t_8b24a1418e3dd9 66
+  s_8ce84f896ccfb6::t_7fe2ae8a0e1b2d 101
+tests/integration/non_utf8_files.rs
+  s_8ce84f896ccfb6::t_74c87a89bd37e0 673
+  s_8ce84f896ccfb6::t_17163bb53f382f 641,671
+tests/integration/simple_additions.rs
+  s_8ce84f896ccfb6::t_c1021c96257fdf 206
+  s_8ce84f896ccfb6::t_016ff0f236b068 32,68,153,204,247,265,309,415,455,570,1051
+tests/integration/subdirs.rs
+  s_8ce84f896ccfb6::t_5c3d2a1c7f430e 1321,1531
+  s_8ce84f896ccfb6::t_39a5c925cb05c6 659,917,995,1085,1638
+src/commands/checkpoint_agent/presets/mod.rs
+  s_8ce84f896ccfb6::t_6fc164da29cd08 153
+src/commands/checkpoint_agent/presets/opencode.rs
+  s_8ce84f896ccfb6::t_55a183884a41ce 157-161,163,172-175,177,179-186,325-357
+src/streams/agents/opencode.rs
+  s_8ce84f896ccfb6::t_0cfb135e0c4a11 6,12-16,48-61,65,67-69,71-112,114-196,202,208-220,228,255-258,266-269,271-272,274-278,280-284,290-295,301-305,313,322-323,329,347-355,392,394-402,404,407-408,410,412-413,415-420,422-424,427,429,432,435,439-453,457-459,461,474,502,506-518,531-542,629-634,660-788,937-1032,1038-1041,1051-1116
+src/streams/db.rs
+  s_8ce84f896ccfb6::t_83c4136fbcef29 121-134,433,436-437,439-440,798-850,952,1206-1268
+src/streams/model_extraction.rs
+  s_8ce84f896ccfb6::t_460251a6445146 1127-1145,1363-1385
+src/streams/sweep.rs
+  s_8ce84f896ccfb6::t_f386ccf1a34e90 82
+src/streams/watermark.rs
+  s_8ce84f896ccfb6::t_b00924631e2679 10-12,99-102,140-143,181-184,239-242,297-300
+tests/integration/opencode_v2.rs
+  s_8ce84f896ccfb6::t_a972b047e21e49 1-744
+Cargo.toml
+  s_8ce84f896ccfb6::t_c94869eed52d0b 54
+src/authorship/post_commit.rs
+  s_8ce84f896ccfb6::t_b931dc5be106d3 4,19-21,615-616,622,624,626-627,633-635,644-648,653-655,658,660-665,667-668,676,699,702-704
+src/authorship/rewrite.rs
+  s_8ce84f896ccfb6::t_a90ff958e9873d 10-11,38,1444-1445,1467,1473-1480,1507
+src/authorship/rewrite_revert.rs
+  s_8ce84f896ccfb6::t_fdd5e55232d0dc 404
+src/daemon/rewrite_metrics.rs
+  s_8ce84f896ccfb6::t_9560940c77d496 608,707
+src/git/repository.rs
+  s_8ce84f896ccfb6::t_4a02cb1db42a3d 16,19,1780-1790,1806,1824-1825,1832,3154-3189,3190-3191,3192-3210,3232,3239,3245,3263-3266,3270-3277,3311,3706-3745
+tests/commit_tree_update_ref.rs
+  s_8ce84f896ccfb6::t_c9b8266324b65e 1145
+tests/daemon_mode.rs
+  s_8ce84f896ccfb6::t_cc837aefd4b260 3495
+tests/integration/chinese_text_edits.rs
+  s_8ce84f896ccfb6::t_911355f2ed843b 18
+tests/integration/codex.rs
+  s_8ce84f896ccfb6::t_62df5c4948540d 455,520,610
+tests/integration/cross_repo_cwd_attribution.rs
+  s_8ce84f896ccfb6::t_103f4835f5b579 606,658,662,1066
+tests/integration/merge_rebase.rs
+  s_8ce84f896ccfb6::t_ea1f0fa77b2a8a 44,329-331,336
+tests/integration/rebase.rs
+  s_8ce84f896ccfb6::t_0170711bb795eb 266-269,1045
+tests/integration/reset.rs
+  s_8ce84f896ccfb6::t_e7c3b0a6124454 69,293,364
+tests/integration/squash_merge.rs
+  s_8ce84f896ccfb6::t_f1b18cb2190f83 102,107,117-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "1555fba524256e246497422ecd439e5f17a8b6f4",
+  "prompts": {},
+  "sessions": {
+    "s_8ce84f896ccfb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8ef8358-bcac-4af9-9de4-597300abab1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
