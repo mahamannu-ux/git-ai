@@ -1,0 +1,19 @@
+src/streams/agents/cursor.rs
+  s_265b56fb4731a8::t_7049b7c561a577 62-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "ad1623ac97316e543e9b05b4562ad4cba274b983",
+  "prompts": {},
+  "sessions": {
+    "s_265b56fb4731a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_265b56fb4731a8",
+        "model": "unknown"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
