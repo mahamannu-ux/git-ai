@@ -1,0 +1,21 @@
+src/streams/agents/cursor.rs
+  s_c0778de7473a5e::t_28944ada2f6601 60-61,63-67,69-72,76,80,83-90,92-99,103,109-129,136-148
+tests/integration/cursor_capture.rs
+  s_c0778de7473a5e::t_a4c392f685ebc0 236-237,244,267-268,273-284,344,346-353,357-359,370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "96a6a424a66d3e53ac303b03aee5bd0b11233b35",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
