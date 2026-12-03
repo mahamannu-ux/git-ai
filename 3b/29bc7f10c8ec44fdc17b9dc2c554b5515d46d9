@@ -1,0 +1,21 @@
+tests/integration/rebase_realworld.rs
+  s_c5b4c841469abf::t_d98e1a80e2332c 23,287-288,290-299
+tests/integration/repos/test_file.rs
+  s_c5b4c841469abf::t_8ff70f43966a0a 203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "3b29bc7f10c8ec44fdc17b9dc2c554b5515d46d9",
+  "prompts": {},
+  "sessions": {
+    "s_c5b4c841469abf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_c5b4c841469abf",
+        "model": "unknown"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
