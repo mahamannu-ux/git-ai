@@ -1,0 +1,19 @@
+Cargo.toml
+  s_8ce84f896ccfb6::t_c94869eed52d0b 54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "6a1b387afa6778c0c9ee409e191a85fe8a9b6e1e",
+  "prompts": {},
+  "sessions": {
+    "s_8ce84f896ccfb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8ef8358-bcac-4af9-9de4-597300abab1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
