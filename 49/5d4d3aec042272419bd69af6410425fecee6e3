@@ -1,0 +1,21 @@
+agent-support/vscode/src/extension.ts
+  s_c0778de7473a5e::t_b1256f0b5c2ad4 7
+agent-support/vscode/src/known-human-checkpoint-manager.ts
+  s_c0778de7473a5e::t_73191e7a33301e 31,155-156,159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "495d4d3aec042272419bd69af6410425fecee6e3",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
