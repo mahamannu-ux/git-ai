@@ -1,0 +1,23 @@
+src/commands/checkpoint_agent/presets/cursor.rs
+  s_673fde0759b33c::t_566745a7dde337 11-12,131-141,151
+src/streams/agents/cursor.rs
+  s_673fde0759b33c::t_30f7d7a4a82845 5,9,52-112
+tests/integration/cursor_capture.rs
+  s_673fde0759b33c::t_329226d04d9baa 8,52-61,198-333
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "a928c4c70020e0c38c9cd9ee80f016fae0bbf7ea",
+  "prompts": {},
+  "sessions": {
+    "s_673fde0759b33c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_673fde0759b33c",
+        "model": "unknown"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
