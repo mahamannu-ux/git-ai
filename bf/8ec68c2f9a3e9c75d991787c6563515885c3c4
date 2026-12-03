@@ -1,0 +1,55 @@
+Cargo.toml
+  s_8ce84f896ccfb6::t_c94869eed52d0b 54
+src/authorship/post_commit.rs
+  s_8ce84f896ccfb6::t_b931dc5be106d3 4,17-19,396,402-408,606-607,613,615,617-618,624-626,635-716,871-879
+src/authorship/rewrite.rs
+  s_8ce84f896ccfb6::t_a90ff958e9873d 10-11,38,1444-1445,1467,1473-1480,1507
+src/authorship/rewrite_revert.rs
+  s_8ce84f896ccfb6::t_fdd5e55232d0dc 404
+src/daemon/rewrite_metrics.rs
+  s_8ce84f896ccfb6::t_9560940c77d496 608,707
+src/git/repository.rs
+  s_8ce84f896ccfb6::t_4a02cb1db42a3d 16,19,1780-1790,1806,1824-1825,1832,3154-3215,3237,3244,3250,3268-3271,3275-3282,3316,3711-3750
+tests/commit_tree_update_ref.rs
+  s_8ce84f896ccfb6::t_c9b8266324b65e 1145
+tests/daemon_mode.rs
+  s_8ce84f896ccfb6::t_cc837aefd4b260 3495
+tests/integration/cherry_pick.rs
+  s_8ce84f896ccfb6::t_2b96b3f6b4507f 37,47-48,520,652,698-699,704,826-827,1034,1072
+tests/integration/chinese_text_edits.rs
+  s_8ce84f896ccfb6::t_911355f2ed843b 18
+tests/integration/codex.rs
+  s_8ce84f896ccfb6::t_62df5c4948540d 455,520,610
+tests/integration/cross_repo_cwd_attribution.rs
+  s_8ce84f896ccfb6::t_103f4835f5b579 606,658,662,1066
+tests/integration/merge_rebase.rs
+  s_8ce84f896ccfb6::t_ea1f0fa77b2a8a 44,329-331,336
+tests/integration/non_utf8_files.rs
+  s_8ce84f896ccfb6::t_17163bb53f382f 641,671
+tests/integration/rebase.rs
+  s_8ce84f896ccfb6::t_0170711bb795eb 266-269,1045
+tests/integration/reset.rs
+  s_8ce84f896ccfb6::t_e7c3b0a6124454 69,293,364
+tests/integration/simple_additions.rs
+  s_8ce84f896ccfb6::t_016ff0f236b068 32,68,153,204,247,265,309,415,455,570,1051
+tests/integration/squash_merge.rs
+  s_8ce84f896ccfb6::t_f1b18cb2190f83 102,107,117-118
+tests/integration/subdirs.rs
+  s_8ce84f896ccfb6::t_39a5c925cb05c6 659,917,995,1085,1638
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "bf8ec68c2f9a3e9c75d991787c6563515885c3c4",
+  "prompts": {},
+  "sessions": {
+    "s_8ce84f896ccfb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8ef8358-bcac-4af9-9de4-597300abab1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
