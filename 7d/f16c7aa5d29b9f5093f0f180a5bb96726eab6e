@@ -1,0 +1,35 @@
+src/authorship/attribution_tracker.rs
+  s_8ce84f896ccfb6::t_73dc643acdbc48 10,574-587,614,624-626,1200-1259,2812-2932
+tests/integration/amend.rs
+  s_8ce84f896ccfb6::t_39120b7f883cea 108,299-300,346,398,407-408,450
+tests/integration/cherry_pick.rs
+  s_8ce84f896ccfb6::t_e1e6b87c99b842 451
+tests/integration/final_newline.rs
+  s_8ce84f896ccfb6::t_38399e9e469a8a 1-121
+tests/integration/github_copilot_integration.rs
+  s_8ce84f896ccfb6::t_c872ad762e7ceb 144-145
+tests/integration/main.rs
+  s_8ce84f896ccfb6::t_8b24a1418e3dd9 66
+tests/integration/non_utf8_files.rs
+  s_8ce84f896ccfb6::t_74c87a89bd37e0 671-672,675
+tests/integration/simple_additions.rs
+  s_8ce84f896ccfb6::t_c1021c96257fdf 204-205,208,249,267-268
+tests/integration/subdirs.rs
+  s_8ce84f896ccfb6::t_5c3d2a1c7f430e 1321,1531
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "7df16c7aa5d29b9f5093f0f180a5bb96726eab6e",
+  "prompts": {},
+  "sessions": {
+    "s_8ce84f896ccfb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8ef8358-bcac-4af9-9de4-597300abab1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
