@@ -1,0 +1,37 @@
+src/commands/checkpoint_agent/presets/antigravity.rs
+  s_c0778de7473a5e::t_f7ee761064940b 4,6,68-75,90,115
+src/commands/checkpoint_agent/presets/mod.rs
+  s_c0778de7473a5e::t_a339b037a30518 128,147
+src/streams/agent.rs
+  s_c0778de7473a5e::t_d50738703fadce 190,212
+src/streams/agents/antigravity.rs
+  s_c0778de7473a5e::t_8ddba2279c3c25 1-92
+src/streams/agents/mod.rs
+  s_c0778de7473a5e::t_c066c1a1bf84d9 2,17
+src/streams/agents/windsurf.rs
+  s_c0778de7473a5e::t_e9e608c8dbc495 5-6,50,52,81
+src/streams/sweep.rs
+  s_c0778de7473a5e::t_f6df4cdbccae56 40,59,77
+src/streams/types.rs
+  s_c0778de7473a5e::t_80ad806114b4be 3-6,81-172
+tests/integration/antigravity.rs
+  s_c0778de7473a5e::t_bfe3f09fd75ae7 7,318-388
+tests/integration/transcript_catch_up.rs
+  s_c0778de7473a5e::t_7307e6e26c64f5 30,93,133-138,147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "2424779de724d71b5e4224d0440acb96b3caf556",
+  "prompts": {},
+  "sessions": {
+    "s_c0778de7473a5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c714925-0bb1-42aa-ad0b-afdfc5bc9637",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
