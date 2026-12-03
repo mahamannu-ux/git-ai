@@ -1,0 +1,19 @@
+src/commands/evidence.rs
+  s_8ce84f896ccfb6::t_9a44d8309db8a6 115-138,147,364-403
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "2ecaba05b255290b720f39cf083f7821f0a4cd97",
+  "prompts": {},
+  "sessions": {
+    "s_8ce84f896ccfb6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8ef8358-bcac-4af9-9de4-597300abab1a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
