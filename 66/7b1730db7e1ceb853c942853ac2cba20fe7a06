@@ -1,0 +1,53 @@
+src/commands/checkpoint_agent/bash_tool.rs
+  s_db7173e92a713a::t_0e5720ed661217 11,1021,1026-1028
+src/commands/checkpoint_agent/orchestrator.rs
+  s_db7173e92a713a::t_cdef91d013320d 379
+src/commands/checkpoint_agent/presets/antigravity.rs
+  s_db7173e92a713a::t_478c7f1dcf3caf 34
+src/commands/checkpoint_agent/presets/claude.rs
+  s_db7173e92a713a::t_ebbc73fa4427c6 10,68-71,74-75,105-123,128,136-150
+src/commands/checkpoint_agent/presets/cursor.rs
+  s_db7173e92a713a::t_54703e94c700ee 13,76,207-222
+src/commands/checkpoint_agent/presets/mod.rs
+  s_db7173e92a713a::t_1ea10cc6f062bd 86-87
+src/daemon.rs
+  s_db7173e92a713a::t_0f359bbc6ea812 8066,8072
+src/daemon/control_api.rs
+  s_db7173e92a713a::t_6684fac2c07b2a 113-114
+src/daemon/stream_worker.rs
+  s_db7173e92a713a::t_ef3183c91a9f7c 325-326,345-359,385-386,419,714-716,744-751,787-807,836-871,873-876,1332-1341,1362-1363,1384
+src/streams/agent.rs
+  s_db7173e92a713a::t_c4c573ee79e961 115-126,203,226
+src/streams/agents/cursor.rs
+  s_db7173e92a713a::t_632357fdefa45c 7-8,257-259,261-267,296
+src/streams/agents/grok.rs
+  s_db7173e92a713a::t_a289cddfe5af2f 1-199
+src/streams/agents/mod.rs
+  s_db7173e92a713a::t_0722626be97760 12,27
+src/streams/sweep.rs
+  s_db7173e92a713a::t_eada7e587258d0 41,61,84-87
+src/streams/types.rs
+  s_db7173e92a713a::t_7df10bbf47aed4 3,6,82-108,118-137,166-174,183,217,225,228-242
+tests/integration/cursor_capture.rs
+  s_db7173e92a713a::t_5bd104249e194c 7-9,200-304
+tests/integration/grok_origin.rs
+  s_db7173e92a713a::t_b690471341471f 7-10,96-262
+tests/integration/transcript_catch_up.rs
+  s_db7173e92a713a::t_8ea610805d7d35 7-8,10,120-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "667b1730db7e1ceb853c942853ac2cba20fe7a06",
+  "prompts": {},
+  "sessions": {
+    "s_db7173e92a713a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4f0f48c-e280-4aad-a7b6-33353b79be57",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
