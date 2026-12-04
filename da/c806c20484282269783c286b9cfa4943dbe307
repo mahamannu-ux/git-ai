@@ -1,0 +1,19 @@
+src/metrics/local_stats.rs
+  s_db7173e92a713a::t_a30c82c23b95ec 1134-1140,1161,1328,1465-1514
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "dac806c20484282269783c286b9cfa4943dbe307",
+  "prompts": {},
+  "sessions": {
+    "s_db7173e92a713a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4f0f48c-e280-4aad-a7b6-33353b79be57",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
