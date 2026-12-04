@@ -1,0 +1,31 @@
+agent-support/vscode/package-lock.json
+  s_db7173e92a713a::t_5d0fa369ac684d 3,9
+agent-support/vscode/package.json
+  s_db7173e92a713a::t_48b04c0e58075a 5
+src/commands/checkpoint_agent/presets/antigravity.rs
+  s_db7173e92a713a::t_b0109b1afb878f 57-66,76,153-168,173-176
+src/daemon/checkpoint.rs
+  s_db7173e92a713a::t_3ddb3d39941d85 365-368,403-405
+src/metrics/attrs.rs
+  s_db7173e92a713a::t_6a1b221810a5fa 24-25,47,65,256-260,335-339,363
+src/metrics/events.rs
+  s_db7173e92a713a::t_0540583875755d 797,819,836,971-975,1048,1081
+tests/integration/antigravity.rs
+  s_db7173e92a713a::t_9ec651b554613c 6,8-12,16,395-471
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "25701d41c8ce2c4d749b65985c5bad3b850abcf0",
+  "prompts": {},
+  "sessions": {
+    "s_db7173e92a713a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4f0f48c-e280-4aad-a7b6-33353b79be57",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
