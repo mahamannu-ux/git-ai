@@ -1,0 +1,59 @@
+src/security/mod.rs
+  s_db7173e92a713a::t_f8b954810812f8 4-5,12
+src/mdm/agents/codex.rs
+  s_db7173e92a713a::t_1279edf3f08709 1,16-18,35-53,126,150-154,162-165,346,349-352,378-379,644-649,1203-1234,1243,2304,2310,2323,2329,2335,2348,2354
+src/commands/checkpoint_agent/orchestrator.rs
+  s_db7173e92a713a::t_7d2215ef5a2118 255-256,383-386
+src/commands/checkpoint_agent/presets/cursor.rs
+  s_db7173e92a713a::t_4146df44cabbc9 77
+src/commands/checkpoint_agent/bash_tool.rs
+  s_db7173e92a713a::t_cbeb491fa0b2ec 11,1029,1037-1054
+tests/security_claude_decisions.rs
+  s_db7173e92a713a::t_ec85f09f0f2338 1-529
+src/security/delivery_queue.rs
+  s_db7173e92a713a::t_4355511babe9de 8,11,14,17-18,33-57,116-129,222-226,272,293,320,334-495,646-686
+src/security/person_decisions.rs
+  s_db7173e92a713a::t_1ff398e628202e 1-105
+src/daemon.rs
+  s_db7173e92a713a::t_2f0b21feeb40e7 8067,8069-8073,8083-8113
+tests/security_codex_decisions.rs
+  s_db7173e92a713a::t_2200bea0e06a8e 1-435
+src/mdm/agents/antigravity.rs
+  s_db7173e92a713a::t_5583a645721d6f 17-18
+src/security/claude_decisions.rs
+  s_db7173e92a713a::t_9729ecec9f8144 1-296
+src/commands/checkpoint_agent/presets/claude.rs
+  s_db7173e92a713a::t_44ca0b7d88779c 76,377-396
+tests/integration/codex.rs
+  s_db7173e92a713a::t_b11f1f2fee80e5 1550-1584
+src/commands/checkpoint_agent/presets/antigravity.rs
+  s_db7173e92a713a::t_f9f5bd1e220dad 35
+src/security/codex_decisions.rs
+  s_db7173e92a713a::t_bc3e3a9d9003bf 1-348
+src/security/shipper.rs
+  s_db7173e92a713a::t_39dd18004919a7 6-9,32,41,43,49,117-119,124-133,165-168,202-231,235,256,264-270
+src/commands/checkpoint_agent/presets/mod.rs
+  s_db7173e92a713a::t_b1f1121839ef44 50-51,90-101
+src/commands/checkpoint_agent/presets/codex.rs
+  s_db7173e92a713a::t_8583aa2db66411 4-5,35-46,117-122,627-654
+src/daemon/control_api.rs
+  s_db7173e92a713a::t_399eb78e7558ed 115-126
+src/daemon/bash_history_db.rs
+  s_db7173e92a713a::t_e7c73e5bfaae61 515-537,740-787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "d7e679843575512aaf17238c56e668afb66235cb",
+  "prompts": {},
+  "sessions": {
+    "s_db7173e92a713a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4f0f48c-e280-4aad-a7b6-33353b79be57",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
