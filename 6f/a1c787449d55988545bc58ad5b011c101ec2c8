@@ -1,0 +1,27 @@
+agent-support/cloud/README.md
+  s_ac96c01e6728b2::t_063286737445ca 10-11,31-59
+agent-support/cloud/codex-cloud/setup.sh
+  s_ac96c01e6728b2::t_d1e04e2ec66993 1-3
+agent-support/cloud/trackai-cloud.sh
+  s_ac96c01e6728b2::t_904141c4ab3533 7-9,24-25
+tests/integration/background_agent_attribution.rs
+  s_ac96c01e6728b2::t_2cbcdcbaf8454c 171-243
+tests/integration/cloud_agents.rs
+  s_ac96c01e6728b2::t_616b007d78fa1b 1-3,21-22,219-230,323-327,351-360
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "6fa1c787449d55988545bc58ad5b011c101ec2c8",
+  "prompts": {},
+  "sessions": {
+    "s_ac96c01e6728b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c2d062b1-eb99-4770-b9f8-712e65a113ba",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
