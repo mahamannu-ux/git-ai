@@ -4,7 +4,9 @@
 #   trackai-cloud.sh <route>          install the pinned Git AI release (once)
 #   trackai-cloud.sh <route> await    wait for Git AI to deliver what it recorded
 #
-# Routes: claude-web (Claude Code on the web), cursor-background (Cursor cloud agents).
+# Routes: claude-web (Claude Code on the web), cursor-background (Cursor cloud agents),
+# codex-cloud (Codex Cloud), git-ai-cloud-agent (any other runner that sets
+# GIT_AI_CLOUD_AGENT=1).
 # Outside that cloud agent the script does nothing and exits 0.
 # Before committing, pin the three values below from the Git AI release page.
 set -euo pipefail
@@ -19,6 +21,8 @@ action="${2:-install}"
 case "$route" in
     claude-web) in_cloud() { [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; } ;;
     cursor-background) in_cloud() { [ "${HOSTNAME:-}" = "cursor" ] && [ "${CURSOR_AGENT:-}" = "1" ]; } ;;
+    codex-cloud) in_cloud() { [ "${CODEX_INTERNAL_ORIGINATOR_OVERRIDE:-}" = "codex_web_agent" ]; } ;;
+    git-ai-cloud-agent) in_cloud() { [ "${GIT_AI_CLOUD_AGENT:-}" = "1" ]; } ;;
     *)
         echo "trackai-cloud: unknown route '$route'" >&2
         exit 2

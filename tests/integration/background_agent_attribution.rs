@@ -168,3 +168,76 @@ fn test_amend_preserves_existing_and_attributes_new_lines() {
     // Original AI attribution preserved; new line attributed to bg agent
     file.assert_committed_lines(crate::lines!["original".ai(), "amended line".ai()]);
 }
+
+/// Task13f D3 (Codex Cloud): the runner clones history made elsewhere, then the agent
+/// commits. Only lines the runner made without a checkpoint are filled with the cloud
+/// agent (model `unknown`). Earlier lines, and lines with an explicit human or AI
+/// checkpoint, keep their own attribution.
+#[test]
+fn test_codex_cloud_fills_only_lines_made_in_the_runner() {
+    // Appends `line` to each file, with the checkpoint for that kind of line.
+    fn edit(repo: &TestRepo, line: &str) {
+        for (file, checkpoint) in [
+            ("human.txt", Some("mock_known_human")),
+            ("ai.txt", Some("mock_ai")),
+            ("untracked.txt", None),
+        ] {
+            let path = repo.path().join(file);
+            let old = fs::read_to_string(&path).unwrap_or_default();
+            fs::write(&path, format!("{old}{line}\n")).unwrap();
+            if let Some(checkpoint) = checkpoint {
+                repo.git_ai(&["checkpoint", checkpoint, file]).unwrap();
+            }
+        }
+    }
+
+    // History made outside the runner.
+    let outside = TestRepo::new();
+    edit(&outside, "before");
+    outside.stage_all_and_commit("outside").unwrap();
+
+    // The Codex Cloud runner clones it, notes included, and the agent commits.
+    let runner = TestRepo::new_with_daemon_env(&[
+        ("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "codex_web_agent"),
+        ("CODEX_THREAD_ID", "task13f-codex-thread"),
+    ]);
+    let origin = outside.path().to_str().unwrap();
+    runner.git(&["remote", "add", "origin", origin]).unwrap();
+    runner
+        .git(&["pull", "origin", &outside.current_branch()])
+        .unwrap();
+    runner
+        .git(&["fetch", "origin", "refs/notes/ai:refs/notes/ai"])
+        .unwrap();
+    edit(&runner, "in runner");
+    let commit = runner.stage_all_and_commit("codex task").unwrap();
+
+    let assert = |file: &str, lines| runner.filename(file).assert_committed_lines(lines);
+    assert(
+        "human.txt",
+        crate::lines!["before".human(), "in runner".human()],
+    );
+    assert("ai.txt", crate::lines!["before".ai(), "in runner".ai()]);
+    assert(
+        "untracked.txt",
+        crate::lines!["before".unattributed_human(), "in runner".ai()],
+    );
+
+    // The tool each AI file's runner line belongs to.
+    let log = commit.authorship_log;
+    let tool_of = |file: &str| {
+        let attestation = log
+            .attestations
+            .iter()
+            .find(|a| a.file_path == file)
+            .unwrap_or_else(|| panic!("{file} has no attestation"));
+        let session = attestation.entries[0].hash.split("::").next().unwrap();
+        log.metadata.sessions[session].agent_id.clone()
+    };
+    let codex = tool_of("untracked.txt");
+    assert_eq!(
+        (codex.tool.as_str(), codex.id.as_str(), codex.model.as_str()),
+        ("codex-cloud", "task13f-codex-thread", "unknown")
+    );
+    assert_eq!(tool_of("ai.txt").tool, "mock_ai");
+}
