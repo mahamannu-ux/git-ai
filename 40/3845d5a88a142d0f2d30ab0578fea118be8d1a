@@ -1,0 +1,39 @@
+agent-support/cloud/claude-web/.claude/settings.json
+  s_d19c2e49aa2942::t_6414e2e9dfa471 1-24
+agent-support/cloud/cursor-background/.cursor/environment.json
+  s_d19c2e49aa2942::t_1c0cdf6ab0644c 1-3
+agent-support/cloud/cursor-background/.cursor/hooks.json
+  s_d19c2e49aa2942::t_d334be44653eab 1-15
+agent-support/cloud/trackai-cloud.sh
+  s_d19c2e49aa2942::t_6033d70ea9119c 1-66
+src/commands/checkpoint_agent/orchestrator.rs
+  s_d19c2e49aa2942::t_656ecb2af77f6b 2,239-240,248-264
+src/mdm/agents/cursor.rs
+  s_d19c2e49aa2942::t_a99114f306f7ac 634-655
+src/metrics/attrs.rs
+  s_d19c2e49aa2942::t_6676538e28ec72 47
+tests/integration/cloud_agents.rs
+  s_d19c2e49aa2942::t_79c9f168636c92 1-362
+tests/integration/main.rs
+  s_d19c2e49aa2942::t_a16d64120c77aa 47
+tests/integration/repos/test_repo.rs
+  s_d19c2e49aa2942::t_37ebef09f5de9b 1035
+agent-support/cloud/README.md
+  s_d19c2e49aa2942::t_965ad1b6b59de3 1-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "403845d5a88a142d0f2d30ab0578fea118be8d1a",
+  "prompts": {},
+  "sessions": {
+    "s_d19c2e49aa2942": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1f21f184-0fa7-43f1-a253-8d86e49dd011",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
