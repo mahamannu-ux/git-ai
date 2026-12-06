@@ -1,5 +1,6 @@
-//! Task13f (W51) C1 Claude Code on the web and C3 Cursor Background Agent: the files a
-//! customer commits (`agent-support/cloud/`) and the cloud surface on checkpoints.
+//! Task13f (W51) C1 Claude Code on the web, C3 Cursor Background Agent, C2 Codex Cloud
+//! and C6 other cloud runners: the files a customer commits (`agent-support/cloud/`)
+//! and the cloud surface on checkpoints.
 //! Payloads have the shape of the local presets' captures, with made-up values.
 
 use crate::repos::test_file::ExpectedLineExt;
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 
 const CLAUDE_WEB: [(&str, &str); 1] = [("CLAUDE_CODE_REMOTE", "true")];
 const CURSOR_CLOUD: [(&str, &str); 2] = [("HOSTNAME", "cursor"), ("CURSOR_AGENT", "1")];
+const CODEX_CLOUD: [(&str, &str); 1] = [("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "codex_web_agent")];
+const OTHER_CLOUD: [(&str, &str); 1] = [("GIT_AI_CLOUD_AGENT", "1")];
 
 fn cloud_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("agent-support/cloud")
@@ -213,6 +216,18 @@ fn test_cursor_environment_bootstraps_and_stop_flushes() {
     );
 }
 
+/// Codex Cloud has no hooks: the line pasted into the environment's setup script runs
+/// the committed script for the codex-cloud route.
+#[test]
+fn test_codex_setup_snippet_runs_the_codex_route() {
+    let snippet = fs::read_to_string(cloud_dir().join("codex-cloud/setup.sh")).unwrap();
+    let commands: Vec<&str> = snippet
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(commands, ["bash .codex/trackai-cloud.sh codex-cloud"]);
+}
+
 // --- The bootstrap script --------------------------------------------------------
 
 #[cfg(unix)]
@@ -305,6 +320,11 @@ mod bootstrap {
         for (route, envs) in [
             ("claude-web", vec![("CLAUDE_CODE_REMOTE", "false")]),
             ("cursor-background", vec![("HOSTNAME", "laptop")]),
+            (
+                "codex-cloud",
+                vec![("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "")],
+            ),
+            ("git-ai-cloud-agent", vec![("GIT_AI_CLOUD_AGENT", "0")]),
         ] {
             for action in [vec![route], vec![route, "await"]] {
                 let output = sandbox.run(&action, &envs);
@@ -328,10 +348,16 @@ mod bootstrap {
         let env_file = fs::read_to_string(sandbox.env_file()).unwrap();
         assert_eq!(env_file, "export PATH=\"$HOME/.git-ai/bin:$PATH\"\n");
 
-        let sandbox = Sandbox::new(None);
-        let output = sandbox.run(&["cursor-background"], &super::CURSOR_CLOUD);
-        assert!(output.status.success(), "{output:?}");
-        assert!(sandbox.installer_ran().is_some());
+        for (route, envs) in [
+            ("cursor-background", &super::CURSOR_CLOUD[..]),
+            ("codex-cloud", &super::CODEX_CLOUD[..]),
+            ("git-ai-cloud-agent", &super::OTHER_CLOUD[..]),
+        ] {
+            let sandbox = Sandbox::new(None);
+            let output = sandbox.run(&[route], envs);
+            assert!(output.status.success(), "{route}: {output:?}");
+            assert!(sandbox.installer_ran().is_some(), "{route}");
+        }
     }
 
     #[test]

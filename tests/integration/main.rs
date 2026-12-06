@@ -159,5 +159,6 @@ mod transcript_catch_up;
 mod usage_period;
 mod utf8_filenames;
 mod virtual_attribution_unit;
+mod w67_unchecked_line_after_ai_checkpoint;
 mod windsurf;
 mod worktrees;
