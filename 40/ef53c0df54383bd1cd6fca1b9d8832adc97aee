@@ -1,0 +1,27 @@
+tests/fixtures/kms-live/README.md
+  s_28abaa5ffddb89::t_3636e8335978e2 1-16
+tests/fixtures/kms-live/bundle.dsse.json
+  s_28abaa5ffddb89::t_1853ad030f5057 1
+tests/fixtures/kms-live/lease.dsse.json
+  s_28abaa5ffddb89::t_c94b074fedc200 1
+tests/fixtures/kms-live/root-documents.json
+  s_28abaa5ffddb89::t_08db9f3f330a09 1-12
+tests/trust_kms_live.rs
+  s_28abaa5ffddb89::t_a421de490187b8 6-8,39-40,86,91,153,190
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "40ef53c0df54383bd1cd6fca1b9d8832adc97aee",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
