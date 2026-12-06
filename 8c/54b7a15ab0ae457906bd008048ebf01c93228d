@@ -1,0 +1,39 @@
+src/authorship/post_commit.rs
+  s_28abaa5ffddb89::t_b815b84d9292c3 1234
+src/daemon.rs
+  s_28abaa5ffddb89::t_ab95a8e43ef19d 1149
+src/daemon/telemetry_worker.rs
+  s_28abaa5ffddb89::t_185ffb6b7dfa31 550,554-556,558-562,567
+src/metrics/delivery.rs
+  s_28abaa5ffddb89::t_fafa4a93c47457 359-369,625-628
+src/security/day_one_scan.rs
+  s_28abaa5ffddb89::t_24b849c5839098 13,250,268-270,286,293-311,394,480,482-486,490,496-498
+src/security/delivery_queue.rs
+  s_28abaa5ffddb89::t_fbac69e9475982 19-20,151-154,433-468,978-1012
+src/security/mod.rs
+  s_28abaa5ffddb89::t_69950c474db9bb 15
+src/security/records.rs
+  s_28abaa5ffddb89::t_d03ace04a2cc55 640-692
+src/security/repository_folders.rs
+  s_28abaa5ffddb89::t_4941ddce70a856 1-232
+tests/integration/main.rs
+  s_28abaa5ffddb89::t_ea0f55fb0b3cfe 135
+tests/integration/security_repository_folders.rs
+  s_28abaa5ffddb89::t_ae3cca0f081077 1-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "8c54b7a15ab0ae457906bd008048ebf01c93228d",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
