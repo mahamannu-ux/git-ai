@@ -547,17 +547,24 @@ fn spawn_security_shipper_worker() {
                         };
                     }
                     SecurityTickStep::ShipperPoll => {
-                        binding =
+                        let runtime =
                             crate::metrics::delivery::MetricDeliveryRuntime::load_optional_default(
                             )
                             .ok()
-                            .flatten()
+                            .flatten();
+                        binding = runtime
+                            .as_ref()
                             .and_then(|runtime| runtime.fleet_binding().ok());
+                        // W62: enrolled repositories' local folders, hashed as Numbat does.
+                        let repositories =
+                            crate::security::repository_folders::configured_enrolled_path_hashes(
+                                runtime.as_ref(),
+                            );
                         if let Ok(mut joins) = joins.lock()
                             && let Err(error) = poll_configured_security_records(
                                 crate::security::activation::configured_lease_context(),
                                 binding.as_ref(),
-                                &std::collections::HashMap::new(),
+                                &repositories,
                                 &mut joins,
                                 now.timestamp() as u64,
                             )

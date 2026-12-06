@@ -1146,6 +1146,7 @@ fn apply_checkpoint_side_effect(mut request: CheckpointRequest) -> Result<(), Gi
         }
     };
     let author = repo.effective_author_identity().formatted_or_unknown();
+    crate::security::repository_folders::note(&repo);
 
     if request.checkpoint_kind.is_ai()
         && let Some(ref agent_id) = request.agent_id

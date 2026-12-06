@@ -356,6 +356,17 @@ impl DeliveryPolicyCache {
             .collect()
     }
 
+    /// Enrolled repositories: normalized repository URL to TrackAI repository ID.
+    pub fn enrolled_repository_ids(&self) -> HashMap<String, String> {
+        self.repositories
+            .values()
+            .filter_map(|entry| {
+                let id = entry.repository_id.clone()?;
+                Some((entry.repository_url.clone(), id))
+            })
+            .collect()
+    }
+
     fn security_activation_bindings(&self) -> Vec<(String, MetricDeliveryHealthBinding)> {
         self.repositories
             .values()
@@ -609,6 +620,10 @@ impl MetricDeliveryRuntime {
 
     pub fn security_activation_bindings(&self) -> Vec<(String, MetricDeliveryHealthBinding)> {
         self.policy.security_activation_bindings()
+    }
+
+    pub fn enrolled_repository_ids(&self) -> HashMap<String, String> {
+        self.policy.enrolled_repository_ids()
     }
 
     pub fn managed_security_modes(&self) -> Vec<(String, crate::fleet::SecurityMode)> {

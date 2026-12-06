@@ -1231,6 +1231,7 @@ fn record_commit_metrics(
 ) {
     use crate::metrics::{CommittedValues, record};
 
+    crate::security::repository_folders::note(repo);
     let Some(breakdown) = metric_tool_model_breakdown(stats) else {
         return;
     };

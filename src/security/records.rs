@@ -637,6 +637,64 @@ mod tests {
         }
     }
 
+    /// W62: the finding's path hash is matched locally; only the repository ID
+    /// (or `not_enrolled`) leaves the machine, never the hash or a path.
+    #[test]
+    fn finding_in_an_enrolled_folder_names_its_repository_and_others_stay_not_enrolled() {
+        let folder = "/Users/dev/work/enrolled";
+        let repositories = crate::security::repository_folders::enrolled_path_hashes(
+            &[(folder.into(), "https://github.com/acme/enrolled".into())],
+            &HashMap::from([(
+                "https://github.com/acme/enrolled".to_string(),
+                "33333333-3333-4333-8333-333333333333".to_string(),
+            )]),
+        );
+        let project = |hash: Option<String>| {
+            let mut raw = json!({
+                "schema_version":"0.5.0", "record_type":"finding", "finding_id":"f-w62",
+                "rule_id":"rule", "rule_version":"1", "severity":"low", "title":"title",
+                "source_agent":"codex", "source_type":"hook", "confidence":"high",
+                "detected_at":"2026-10-17T10:00:00Z"
+            });
+            if let Some(hash) = hash {
+                raw["project_path_hash"] = json!(hash);
+            }
+            project_numbat_record(
+                raw.to_string().as_bytes(),
+                &lease(SecurityDataSettings::ALL_OFF),
+                &repositories,
+                &mut PermissionJoinTracker::default(),
+                false,
+            )
+            .unwrap()
+            .json
+        };
+        let hash = crate::security::repository_folders::numbat_path_hash;
+        let enrolled = project(hash(folder));
+        assert_eq!(
+            enrolled["repository"],
+            json!({"kind":"enrolled","id":"33333333-3333-4333-8333-333333333333"})
+        );
+        // A subfolder, another repository and a missing hash are not enrolled.
+        // The record ID is itself a sha256 value, so check for the path hash.
+        let leaks = |json: &Value, hash: Option<&String>| {
+            let text = json.to_string();
+            text.contains("project_path_hash")
+                || text.contains("/Users/")
+                || hash.is_some_and(|hash| text.contains(hash.as_str()))
+        };
+        for other in [
+            hash("/Users/dev/work/enrolled/sub"),
+            hash("/Users/dev/work/other"),
+            None,
+        ] {
+            let json = project(other.clone());
+            assert_eq!(json["repository"], json!({"kind":"not_enrolled"}));
+            assert!(!leaks(&json, other.as_ref()), "{json}");
+        }
+        assert!(!leaks(&enrolled, hash(folder).as_ref()), "{enrolled}");
+    }
+
     #[test]
     fn finding_projection_tests_each_data_setting_independently() {
         let raw = json!({

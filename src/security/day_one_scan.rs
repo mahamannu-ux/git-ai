@@ -10,6 +10,7 @@ use crate::security::records::{PermissionJoinTracker, project_numbat_record, rec
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
@@ -246,6 +247,7 @@ fn queue_scan_file(
     context: &LeaseStateStore,
     lease_id: &str,
     identity: (&str, &str, &str),
+    repositories: &HashMap<String, String>,
 ) -> Result<bool, GitAiError> {
     let file = fs::File::open(path)?;
     let mut saw_summary = false;
@@ -263,13 +265,9 @@ fn queue_scan_file(
         if lease.lease_id != lease_id {
             return Ok(false);
         }
-        let Some(mut projected) = project_numbat_record(
-            line.as_bytes(),
-            &lease,
-            &Default::default(),
-            &mut joins,
-            true,
-        ) else {
+        let Some(mut projected) =
+            project_numbat_record(line.as_bytes(), &lease, repositories, &mut joins, true)
+        else {
             continue;
         };
         if kind == Some("scan_summary") {
@@ -285,12 +283,32 @@ fn queue_scan_file(
     Ok(saw_summary)
 }
 
+#[cfg(test)]
 fn run_once(
     binary: &Path,
     internal_dir: &Path,
     context: &LeaseStateStore,
     binding: &MetricDeliveryHealthBinding,
     timeout: Duration,
+) -> Result<(), GitAiError> {
+    run_once_with(
+        binary,
+        internal_dir,
+        context,
+        binding,
+        timeout,
+        &HashMap::new(),
+    )
+}
+
+/// `repositories`: enrolled folders' path hashes to repository IDs (W62).
+fn run_once_with(
+    binary: &Path,
+    internal_dir: &Path,
+    context: &LeaseStateStore,
+    binding: &MetricDeliveryHealthBinding,
+    timeout: Duration,
+    repositories: &HashMap<String, String>,
 ) -> Result<(), GitAiError> {
     let now = Utc::now();
     let Some(lease) = context.lease_at(now) else {
@@ -373,6 +391,7 @@ fn run_once(
                     context,
                     &lease.lease_id,
                     (&tenant_id, &machine_id, agent),
+                    repositories,
                 )
             } else {
                 Ok(false)
@@ -458,20 +477,25 @@ pub fn spawn_if_due() {
     );
     std::mem::drop(tokio::task::spawn_blocking(|| {
         let result = (|| {
-            let binding = crate::metrics::delivery::MetricDeliveryRuntime::load_optional_default()
+            let runtime = crate::metrics::delivery::MetricDeliveryRuntime::load_optional_default()
                 .ok()
-                .flatten()
-                .and_then(|runtime| runtime.fleet_binding().ok());
-            let Some(binding) = binding else {
+                .flatten();
+            let Some(binding) = runtime
+                .as_ref()
+                .and_then(|runtime| runtime.fleet_binding().ok())
+            else {
                 return Ok(());
             };
             let config = crate::daemon::DaemonConfig::from_env_or_default_paths()?;
-            run_once(
+            run_once_with(
                 Path::new(NUMBAT_ADMIN_BINARY),
                 &config.internal_dir,
                 configured_lease_context(),
                 &binding,
                 AGENT_TIMEOUT,
+                &crate::security::repository_folders::configured_enrolled_path_hashes(
+                    runtime.as_ref(),
+                ),
             )
         })();
         if let Err(error) = result {

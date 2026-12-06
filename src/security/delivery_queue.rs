@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 const MAX_ATTEMPTS: u32 = 6;
 /// How long a tool call or a permission request waits for its answer.
 const TOOL_CALL_DAYS: i64 = 7;
+/// How many working-tree folders are remembered for enrolled-repository matching.
+const MAX_REPOSITORY_FOLDERS: i64 = 512;
 /// Failure codes that mean the server could not be reached or asked us to come
 /// back later. Rows parked on these get one more retry cycle once a later
 /// delivery succeeds; every other code is final when its attempts run out.
@@ -145,6 +147,10 @@ impl SecurityRecordQueue {
             );
             CREATE TABLE IF NOT EXISTS security_transcript_offsets (
                 transcript TEXT PRIMARY KEY, byte_offset INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS security_repository_folders (
+                folder TEXT PRIMARY KEY, repository_url TEXT NOT NULL,
+                seen_at_ms INTEGER NOT NULL
             );
             "#,
         )?;
@@ -422,6 +428,42 @@ impl SecurityRecordQueue {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Remembers that `folder` is a working tree of `repository_url` (normalized).
+    /// Local only: the folder is never uploaded or logged. Keeps the
+    /// `MAX_REPOSITORY_FOLDERS` most recently seen folders.
+    pub fn note_repository_folder(
+        &mut self,
+        folder: &str,
+        repository_url: &str,
+        seen_at: DateTime<Utc>,
+    ) -> Result<(), GitAiError> {
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO security_repository_folders(folder,repository_url,seen_at_ms)
+             VALUES(?1,?2,?3)
+             ON CONFLICT(folder) DO UPDATE SET
+                repository_url=excluded.repository_url, seen_at_ms=excluded.seen_at_ms",
+            params![folder, repository_url, seen_at.timestamp_millis()],
+        )?;
+        tx.execute(
+            "DELETE FROM security_repository_folders WHERE folder NOT IN (
+                SELECT folder FROM security_repository_folders
+                ORDER BY seen_at_ms DESC, folder LIMIT ?1)",
+            params![MAX_REPOSITORY_FOLDERS],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every remembered (folder, normalized repository URL).
+    pub fn repository_folders(&self) -> Result<Vec<(String, String)>, GitAiError> {
+        Ok(self
+            .connection
+            .prepare("SELECT folder, repository_url FROM security_repository_folders")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Keeps the first time each call was seen, for `TOOL_CALL_DAYS`.
@@ -931,6 +973,41 @@ mod tests {
             lease_id: "lease".into(),
             json: json!({"kind":"finding","record_id":format!("sha256:{}", "a".repeat(64))}),
         }
+    }
+
+    #[test]
+    fn repository_folders_are_updated_in_place_and_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut queue = SecurityRecordQueue::open_at_path(&temp.path().join("queue.db")).unwrap();
+        let at = |ms| DateTime::<Utc>::from_timestamp_millis(ms).unwrap();
+        queue
+            .note_repository_folder("/work/a", "https://github.com/acme/old", at(1))
+            .unwrap();
+        queue
+            .note_repository_folder("/work/a", "https://github.com/acme/new", at(2))
+            .unwrap();
+        assert_eq!(
+            queue.repository_folders().unwrap(),
+            vec![(
+                "/work/a".to_string(),
+                "https://github.com/acme/new".to_string()
+            )]
+        );
+        for n in 0..MAX_REPOSITORY_FOLDERS + 5 {
+            queue
+                .note_repository_folder(
+                    &format!("/work/{n}"),
+                    "https://github.com/acme/x",
+                    at(10 + n),
+                )
+                .unwrap();
+        }
+        let folders = queue.repository_folders().unwrap();
+        assert_eq!(folders.len() as i64, MAX_REPOSITORY_FOLDERS);
+        assert!(
+            !folders.iter().any(|(folder, _)| folder == "/work/a"),
+            "the least recently seen folder is dropped first"
+        );
     }
 
     #[test]

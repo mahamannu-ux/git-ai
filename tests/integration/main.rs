@@ -132,6 +132,7 @@ mod reset;
 mod revision_normalization;
 mod rewrite_ops_attribution;
 mod secrets_benchmark;
+mod security_repository_folders;
 mod session_event_attribution;
 mod session_event_repo_url;
 mod sessions_backwards_compat;
