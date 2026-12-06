@@ -3,10 +3,9 @@
 // through the Endpoint's own `verify_trusted` with the stored platform root documents
 // and the pinned root keyid. Public bytes only; see tests/fixtures/kms-live/README.md.
 //
-// The fixtures come from TrackAI `apps/api/src/features/security/task20-kms-fixtures.ts`.
-// Until they are copied into tests/fixtures/kms-live, the test reads
-// $TRACKAI_KMS_FIXTURES or ~/AIProjects/_bundles/kms-fixtures, and skips with a
-// message when neither holds them.
+// The fixtures were generated once by TrackAI
+// `apps/api/src/features/security/task20-kms-fixtures.ts` (2026-12-06) and are
+// checked in, so this test needs no network, KMS or TrackAI database.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -37,33 +36,8 @@ struct Fixtures {
     roots: Vec<DsseEnvelope>,
 }
 
-fn fixture_dir() -> Option<PathBuf> {
-    let candidates = [
-        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kms-live")),
-        std::env::var_os("TRACKAI_KMS_FIXTURES").map(PathBuf::from),
-        std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("AIProjects/_bundles/kms-fixtures")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|dir| dir.join("bundle.dsse.json").is_file())
-}
-
-fn load() -> Option<Fixtures> {
-    let Some(dir) = fixture_dir() else {
-        // Set TRACKAI_REQUIRE_KMS_FIXTURES=1 where the fixtures must be present.
-        assert!(
-            std::env::var_os("TRACKAI_REQUIRE_KMS_FIXTURES").is_none(),
-            "IT-T20f-02: live KMS fixtures are required but missing"
-        );
-        eprintln!(
-            "IT-T20f-02 skipped: no live KMS fixtures (tests/fixtures/kms-live, \
-             $TRACKAI_KMS_FIXTURES or ~/AIProjects/_bundles/kms-fixtures). \
-             Generate them with TrackAI task20-kms-fixtures.ts."
-        );
-        return None;
-    };
+fn load() -> Fixtures {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kms-live");
     let readme = fs::read_to_string(dir.join("README.md")).expect("README.md");
     let field = |name: &str| {
         readme
@@ -109,12 +83,12 @@ fn load() -> Option<Fixtures> {
             "{key_file}: SPKI hashes to the keyid"
         );
     }
-    Some(Fixtures {
+    Fixtures {
         dir,
         signed_at,
         pins,
         roots,
-    })
+    }
 }
 
 fn envelope(fixtures: &Fixtures, name: &str) -> DsseEnvelope {
@@ -176,9 +150,7 @@ fn flipped_s(der: &[u8]) -> Vec<u8> {
 
 #[test]
 fn it_t20f_02_live_kms_bundle_and_lease_verify_on_the_endpoint() {
-    let Some(fixtures) = load() else {
-        return;
-    };
+    let fixtures = load();
     let bundle = envelope(&fixtures, "bundle.dsse.json");
     let lease = envelope(&fixtures, "lease.dsse.json");
     assert_eq!(
@@ -215,9 +187,7 @@ fn it_t20f_02_live_kms_bundle_and_lease_verify_on_the_endpoint() {
 
 #[test]
 fn it_t20f_02_kms_der_signatures_verify_in_either_s_form() {
-    let Some(fixtures) = load() else {
-        return;
-    };
+    let fixtures = load();
     for (name, key_file, purpose) in [
         (
             "bundle.dsse.json",
