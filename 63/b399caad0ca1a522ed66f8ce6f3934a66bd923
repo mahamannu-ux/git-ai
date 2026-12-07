@@ -1,0 +1,19 @@
+docs/task9f3-intel-lifecycle-handoff.md
+  s_3ab33588be9348::t_9704324dadc001 11,16,76-78,108-121,126-127,141-143,160,163-169,201-202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "63b399caad0ca1a522ed66f8ce6f3934a66bd923",
+  "prompts": {},
+  "sessions": {
+    "s_3ab33588be9348": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3469629d-8edf-483c-b121-b1108cf620b8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
