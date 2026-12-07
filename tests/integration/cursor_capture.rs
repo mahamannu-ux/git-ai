@@ -506,11 +506,11 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
     let repo = TestRepo::new_with_daemon_scope(DaemonTestScope::NoDaemon);
     let path = repo.test_home_path().join(".cursor/hooks.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let other = json!({"command": "/opt/numbat/numbat hook"});
+    let other = json!({"command": "echo git-ai checkpoint cursor --hook-input stdin"});
     let ours = json!({"command": "/old/git-ai checkpoint cursor --hook-input stdin"});
     // An install from before this change, next to another vendor's hooks.
     let before = json!({"version": 1, "hooks": {
-        "preToolUse": [other, ours], "postToolUse": [ours], "stop": [other],
+        "preToolUse": [other, ours, ours], "postToolUse": [ours], "stop": [other],
         "beforeReadFile": [other],
     }});
     fs::write(&path, before.to_string()).unwrap();
@@ -530,7 +530,9 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
             .unwrap()
             .iter()
             .filter_map(|hook| hook["command"].as_str())
-            .filter(|command| command.contains("checkpoint cursor"))
+            .filter(|command| {
+                git_ai::mdm::utils::is_git_ai_agent_checkpoint_command(command, "cursor")
+            })
             .collect();
         assert_eq!(commands.len(), 1, "{event}");
         assert!(!commands[0].starts_with("/old/"), "{event}");
@@ -539,9 +541,80 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
         assert_eq!(installed["hooks"][event][0], other, "{event}");
     }
 
+    assert_eq!(
+        run("install-hooks"),
+        installed,
+        "second install is idempotent"
+    );
     let removed = run("uninstall-hooks");
     assert_eq!(
         removed["hooks"],
         json!({"preToolUse": [other], "postToolUse": [], "stop": [other], "beforeReadFile": [other]})
     );
+}
+
+#[test]
+fn task9f3_cursor_unquoted_space_paths_upgrade_and_uninstall() {
+    use crate::repos::test_repo::get_binary_path;
+    use std::process::Command;
+
+    let repo = TestRepo::new_with_daemon_scope(DaemonTestScope::NoDaemon);
+    let folder = repo.test_home_path().join("new tools");
+    fs::create_dir_all(&folder).unwrap();
+    let binary = folder.join(get_binary_path().file_name().unwrap());
+    fs::copy(get_binary_path(), &binary).unwrap();
+    let canonical = git_ai::mdm::utils::clean_path(fs::canonicalize(&binary).unwrap());
+    let program = git_ai::mdm::utils::normalize_windows_path_for_shell(&canonical);
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    let expected = format!("{quote}{program}{quote} checkpoint cursor --hook-input stdin");
+    let template = repo.git_ai_command_without_pre_sync_for_test(&[], &[]);
+    let path = repo.test_home_path().join(".cursor/hooks.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let run = |name: &str| -> Value {
+        let mut command = Command::new(&binary);
+        command.arg(name).current_dir(repo.path());
+        for (key, value) in template.get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        command.env("CLAUDE_CONFIG_DIR", repo.test_home_path().join(".claude"));
+        command.env("CODEX_HOME", repo.test_home_path().join(".codex"));
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{name}: {result:?}");
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let other = json!({"command": "team hook"});
+    for old_program in [
+        "/Users/John Smith/.git-ai/bin/git-ai",
+        r"C:\Users\John Smith\.git-ai\bin\git-ai.exe",
+    ] {
+        let old = json!({"command": format!("{old_program} checkpoint cursor --hook-input stdin")});
+        fs::write(
+            &path,
+            json!({"version": 1, "hooks": {
+                "preToolUse": [other, old], "postToolUse": [other, old], "stop": [other, old]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let installed = run("install-hooks");
+        for event in ["preToolUse", "postToolUse", "stop"] {
+            assert_eq!(
+                installed["hooks"][event],
+                json!([other, {"command": expected}]),
+                "{old_program}: {event}"
+            );
+        }
+        assert_eq!(run("install-hooks"), installed);
+        let uninstalled = run("uninstall-hooks");
+        for event in ["preToolUse", "postToolUse", "stop"] {
+            assert_eq!(
+                uninstalled["hooks"][event],
+                json!([other]),
+                "{old_program}: {event}"
+            );
+        }
+    }
 }

@@ -162,6 +162,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn task9f3_upgrade_keeps_numbat_and_other_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        let others = json!({"numbat": {"PreToolUse": [{"command": "numbat hook"}]},
+                            "team": {"Stop": [{"command": "team stop"}]}});
+        let mut previous = others.clone();
+        previous[HOOK_NAME] = AntigravityInstaller::desired_entry(Path::new("/old/git-ai"));
+        fs::write(&path, previous.to_string()).unwrap();
+        let desired = AntigravityInstaller::desired_entry(Path::new("/new/git-ai"));
+        assert!(
+            AntigravityInstaller::update_entry(&path, Some(desired.clone()), false)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            AntigravityInstaller::update_entry(&path, Some(desired), false)
+                .unwrap()
+                .is_none()
+        );
+        AntigravityInstaller::update_entry(&path, None, false).unwrap();
+        let remaining: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(remaining, others);
+    }
+
+    #[test]
     fn commands_are_guarded_on_both_platforms() {
         assert_eq!(
             AntigravityInstaller::unix_command(Path::new("/home/a b/.git-ai/bin/git-ai")),

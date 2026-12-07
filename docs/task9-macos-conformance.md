@@ -37,8 +37,10 @@ platform-specific validation boundaries.
 
 ## Automated gates
 
-Run focused checks before any native checkpoint. Do not repeatedly run the
-complete Cargo suite on this Intel Mac.
+Run focused checks before any native checkpoint. For Task9f3 and later GitAI
+changes, the full `cargo test` suite is required before merge. Run it once on
+the final candidate and repeat only after a change or unresolved failure
+requires it. The earlier Task9f focused-only policy below is historical.
 
 ```bash
 task fmt
@@ -52,8 +54,11 @@ task test CARGO_TEST_ARGS="--lib" TEST_FILTER="metrics::delivery"
 git diff --check d1838619c5555a47ea0ffb77ecd6d1cc07cf4859..HEAD
 ```
 
-The full Cargo suite is skipped unless a focused failure demonstrates a
-cross-cutting risk. Inherited Clippy findings and daemon timing flakes are
+On this Intel Mac, the merged Endpoint-fixes handoff records running
+`debug_diagnostics` separately to avoid a shared-daemon timeout under full
+parallel load. A full run may use `cargo test --no-fail-fast -- --skip
+debug_diagnostics` followed by `cargo test --test integration debug_diagnostics`;
+both must pass. Inherited Clippy findings and daemon timing flakes are
 reported separately from Task9f regressions.
 
 ### Task9f automated results — 2026-10-13
@@ -98,6 +103,37 @@ login start, accesses normal GitAI state, opens Keychain entries, enrolls MDM,
 or runs cleanup.
 
 ## Founder-assisted Intel-Mac lifecycle (`IT-T9-02`)
+
+### Task9f3 resumption — 2026-12-07
+
+Endpoint-fixes PR #29 is merged at `42e4629ef`; this is the Task9f3 base.
+The current lifecycle is **not rerun**. Historical results below do not count
+as current acceptance. Build the reviewed Task9f3 candidate after its hook
+changes and full test gate; record its exact commit and package/binary
+digests. If the acceptance target is strictly merged `main`, merge the
+reviewed hook changes first, then build from that resulting `main`; do not
+describe an unmerged candidate as a `main` artifact.
+
+Follow [the per-release smoke procedure](task9-release-smoke.md), including
+the Task13d-or-later N-1 floor (streams schema 5). **Never reinstall the
+historical 1.6.16 backup below.** Build pinned Numbat with side-by-side Go
+1.26.9 and `GOTOOLCHAIN=local`; its unsigned digest must match the previous
+pinned build before packaging.
+
+Run checkpoints 1–5 one founder gate at a time. In addition to the historical
+steps, capture these current requirements:
+
+| Checkpoint | Task9f3 acceptance | Current result |
+|---|---|---|
+| 1 | Exact Intel package/source identity, component digests, eligible N-1; unsigned debug remains distinct from signed/notarized production. | not rerun |
+| 2 | Install/upgrade, current attribution hooks, other owners kept (including Numbat). | not rerun |
+| 3 | Real reboot and login before checking automatic daemon start (E20-06); no manual `bg start` first. | not rerun |
+| 4 | Native Keychain, bootstrap, valid lease, durable offline queue/restart; server receipt by record ID, local forwarder state; after an agent edit at the enrolled lab root, W62 finding says `enrolled` with that repository's ID. N/N-1 update/rollback preserves queues and bindings. Scope-specific dry run and confirmation precede rotation and revoke. | not rerun |
+| 5 | Revoke server authority before cleanup; exact hook removal keeps other owners; locked-Keychain cleanup reports incomplete and can retry; root cleanup removes the package receipt and is idempotent. | not rerun |
+
+Jamf phase 1 stays `pending prerequisite`: Jamf Pro, APNs and a manually
+enrolled test Mac have not been confirmed in this run. The second Mac is a
+separate pending evidence lane; no Apple-Silicon or two-device pass is inferred.
 
 Run each checkpoint separately and inspect its safe output before continuing.
 The paths below are placeholders for the exact reviewed artifact. Checkpoint 2

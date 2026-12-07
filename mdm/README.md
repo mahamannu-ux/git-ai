@@ -130,3 +130,33 @@ issuing other git commands. It should report a healthy daemon. Platform state:
 Ported from upstream snapshot `0670e7ef27590af0e8ff5409267f3f4b09b8fcb4`
 (same Apache-2.0 project): per-user subset with the Linux, nightly, and
 configuration-transport surface excluded.
+
+## Task9f3 attribution hook inventory
+
+The macOS package runs `git-ai install-hooks` as the console user. Its
+attribution installers are the same ones used by manual install and upgrade:
+
+| Agent | Required attribution events |
+|---|---|
+| Claude | `PreToolUse`, `PostToolUse`, `Stop` |
+| Cursor | `preToolUse`, `postToolUse`, `stop` |
+| Antigravity | `PreToolUse`, `PostToolUse`, `Stop` under the `git-ai` owner |
+| Codex | `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop` |
+
+Antigravity's hooks stay guarded and silent; its internal deadline is shorter
+than the host's timeout. Codex's `PermissionRequest` is observe-only, guarded
+and silent with a 5-second timeout. `transcript_sweep` is unchanged. Other
+owners' hooks and Antigravity's shared Numbat entry must survive upgrade and
+explicit hook uninstall. Codex's shared hooks feature remains enabled when
+another owner's hooks remain, including hooks in the JSON format.
+
+Attribution uninstall is an explicit `git-ai uninstall-hooks` action; `fleet
+cleanup` retains ordinary GitAI data and the binary. Check the attribution
+files separately when testing full offboarding, and do not infer their absence
+from a successful managed-state cleanup. Preserve other owners' commands,
+matcher blocks and Codex trust values.
+
+For every release, run [the smoke check](../docs/task9-release-smoke.md) on
+both Macs. N-1 must contain Task13d (streams schema 5) or a later source;
+never reinstall the old 1.6.16 backup. Installer, MDM, packaging or Endpoint
+security/delivery changes require the full lifecycle again.
