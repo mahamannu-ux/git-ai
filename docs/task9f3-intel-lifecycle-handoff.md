@@ -8,7 +8,7 @@ Branch: `task/Task9f3-intel-lifecycle-gitai`; base `origin/main` at
 
 | Item | Status |
 |---|---|
-| Required attribution events | 🟡 Already present on merged main; ownership, status and upgrade fixes implemented here; founder full suite/review pending. |
+| Required attribution events | 🟡 Ownership, status and upgrade fixes implemented; founder full suite passed at `c0865a89a`; independent review pending. |
 | Release smoke on both Macs | 🟡 Procedure written in `docs/task9-release-smoke.md`; neither device rerun. |
 | Windows Graphite hygiene | 🟡 Windows CI excludes `graphite::*` and skips installing its CLI; hosted CI not run. |
 | Intel IT-T9-02 | ⬜ Current package build and checkpoints 1–5 not rerun. |
@@ -68,15 +68,24 @@ component; no catalogued component was ported. No dependency was added.
   state. That failure was then fixed.
 - Final focused MDM run: 274 passed, zero failed. CLI hook tests: 8 passed,
   zero failed. Script contracts: 21 passed; packaging: 5 passed; macOS
-  conformance: 6 passed. The final source change after these checks only moved
-  the shared helper's test module below the production functions for Clippy.
+  conformance: 6 passed.
 - Targeted CLI tests exercise real install/uninstall in TestRepo's isolated
   homes, including Cursor duplicate upgrade and another owner's command that
   mentions GitAI. Antigravity tests cover silent execution, missing binary,
   spaces, internal deadline and shared Numbat entry preservation. Numbat's
   coexistence entry is a stand-in; real installed coexistence remains live.
+- **Founder full gate, 2026-12-07, code commit `c0865a89a`, Rust 1.93.0:**
+  formatting and `task lint` passed. Full suite via `task test
+  CARGO_TEST_ARGS=--no-fail-fast EXTRA_TEST_BINARY_ARGS="--skip debug_diagnostics"
+  TEST_THREADS=4` passed every test binary with zero failures. Library:
+  2,448 passed / 1 ignored. Integration: 3,417 passed / 91 ignored / 1 filtered;
+  that filtered diagnostics test passed separately (1 passed, zero failed)
+  with `TEST_THREADS=1`. Other binaries and doc tests also passed with zero
+  failures; existing ignored tests were not promoted to passed.
 - Formatting and `git diff --check` pass; workflow YAML parses. PowerShell
-  execution/Windows hosted CI and the complete Cargo suite are pending.
+  execution/Windows hosted CI remain pending. Logs are local under
+  `target/task9f3-{lint,full-suite,diagnostics}.log`; no tests were rerun while
+  recording these founder results.
 - The first script-contract run was 20 passed / 1 failed: macOS Perl/shasum
   aborted under this session's unsupported `C.UTF-8` locale. Running shasum
   directly reproduced the environment failure. All three contract binaries
@@ -84,13 +93,14 @@ component; no catalogued component was ported. No dependency was added.
   or package scripts. Use that locale for the founder's full gate too.
 - Agent focused runs used installed stable Rust 1.100.0 and a copy-on-write
   copy of the existing build cache inside this worktree. The project toolchain
-  1.93.0 is installed; the founder's final lint/full-suite gate must select it
-  explicitly. Stable reports inherited `fetch_update` deprecation warnings in
+  1.93.0 was selected explicitly for the founder's passed lint/full-suite gate.
+  Stable reports inherited `fetch_update` deprecation warnings in
   untouched daemon code; those files were not changed.
 
 ## Integration test impact
 
-No new IT IDs. Full Cargo suite and independent review block this GitAI merge.
+No new IT IDs. The full Cargo suite has passed; independent review still
+blocks this GitAI merge. None of these tests replaces the live package gates.
 
 | ID / gate | Required evidence | Status / gating |
 |---|---|---|
@@ -99,9 +109,16 @@ No new IT IDs. Full Cargo suite and independent review block this GitAI merge.
 | IT-T9-03 | Confirmed Jamf Pro, APNs and enrolled test Mac, then phase 1. | ⬜ Pending prerequisite; blocks only the Jamf claim. |
 | IT-T9-07 / RS-01–05 | Separate results on Intel and Apple Silicon, including eligible N-1. | ⬜ Not rerun; no two-device or Apple-Silicon claim. |
 
-**FOUNDER:** run final Rust 1.93.0 lint and the full Cargo suite, with
+~~**FOUNDER:** run final Rust 1.93.0 lint and the full Cargo suite, with
 `debug_diagnostics` separately as documented in the merged Endpoint-fixes
-handoff. Blocking: this PR. Use one founder gate at a time for live actions;
+handoff. Blocking: this PR.~~ Passed 2026-12-07 at `c0865a89a`.
+
+**FOUNDER:** independent cross-agent review of this branch against
+`origin/main` (`42e4629ef`). Blocking: push/merge. Code is at `c0865a89a`;
+the following evidence update changes only this handoff. No test rerun is
+needed for this documentation-only result recording.
+
+Use one founder gate at a time for live actions;
 rotation/revoke still require scoped dry runs and explicit confirmation.
 
 ## Integration notes
@@ -118,5 +135,5 @@ side-by-side Go 1.26.9 / GOTOOLCHAIN=local must match before packaging.
 ## Effort
 
 Initial estimate: 4–6 hours for hooks/docs/CI/full tests; another 2–3 hours
-founder-assisted lifecycle. Actual remains open while the full suite, review
-and live gates are pending. No final closeout or completed Task9 claim yet.
+founder-assisted lifecycle. Actual remains open while review and live gates
+are pending. No final closeout or completed Task9 claim yet.
