@@ -2,8 +2,7 @@ use crate::error::GitAiError;
 use crate::mdm::hook_installer::{HookCheckResult, HookInstaller, HookInstallerParams};
 use crate::mdm::utils::{
     MIN_CLAUDE_VERSION, binary_exists, claude_config_dir, generate_diff, get_binary_version,
-    is_git_ai_checkpoint_command, normalize_windows_path_for_shell, parse_version,
-    version_meets_requirement, write_atomic,
+    is_git_ai_agent_checkpoint_command, parse_version, version_meets_requirement, write_atomic,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -16,76 +15,42 @@ const CLAUDE_CATCH_ALL_MATCHER: &str = "*";
 
 pub struct ClaudeCodeInstaller;
 
+fn is_claude_checkpoint_command(command: &str) -> bool {
+    is_git_ai_agent_checkpoint_command(command, "claude")
+}
+
 impl ClaudeCodeInstaller {
     fn settings_path() -> PathBuf {
         claude_config_dir().join("settings.json")
     }
 
-    /// Returns `(hooks_installed, hooks_up_to_date)` from a parsed settings value.
-    /// `hooks_installed` = git-ai checkpoint command exists in ANY matcher block.
-    /// `hooks_up_to_date` = git-ai checkpoint command exists in the `"*"` catch-all block.
-    fn hook_status(settings: &Value) -> (bool, bool) {
-        let pre_tool_blocks = settings
-            .get("hooks")
-            .and_then(|h| h.get("PreToolUse"))
-            .and_then(|v| v.as_array());
-
-        let Some(blocks) = pre_tool_blocks else {
-            return (false, false);
-        };
-
-        let mut hooks_installed = false;
-        let mut hooks_up_to_date = false;
-
-        for block in blocks {
-            let is_catch_all = block
-                .get("matcher")
-                .and_then(|m| m.as_str())
-                .map(|m| m == CLAUDE_CATCH_ALL_MATCHER)
-                .unwrap_or(false);
-
-            let has_git_ai = block
-                .get("hooks")
-                .and_then(|h| h.as_array())
-                .map(|hooks| {
-                    hooks.iter().any(|hook| {
-                        hook.get("command")
-                            .and_then(|c| c.as_str())
-                            .map(is_git_ai_checkpoint_command)
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
-
-            if has_git_ai {
-                hooks_installed = true;
-                if is_catch_all {
-                    hooks_up_to_date = true;
+    /// A partial or stale install must prompt an upgrade for every required event.
+    fn hook_status(settings: &Value, params: &HookInstallerParams) -> (bool, bool) {
+        let desired = format!(
+            "{} {}",
+            super::quoted_binary_path(&params.binary_path),
+            CLAUDE_PRE_TOOL_CMD
+        );
+        let mut installed = false;
+        let mut current = true;
+        for event in ["PreToolUse", "PostToolUse", "Stop"] {
+            let blocks = settings["hooks"][event].as_array();
+            let mut event_current = false;
+            for block in blocks.into_iter().flatten() {
+                for hook in block["hooks"].as_array().into_iter().flatten() {
+                    if let Some(command) = hook["command"].as_str()
+                        && is_claude_checkpoint_command(command)
+                    {
+                        installed = true;
+                        event_current |= block["matcher"] == CLAUDE_CATCH_ALL_MATCHER
+                            && hook["type"] == "command"
+                            && command == desired;
+                    }
                 }
             }
+            current &= event_current;
         }
-
-        // Installs from before the Stop hook (W21) are not up to date.
-        let has_stop_hook = settings
-            .get("hooks")
-            .and_then(|h| h.get("Stop"))
-            .and_then(|v| v.as_array())
-            .is_some_and(|blocks| {
-                blocks.iter().any(|block| {
-                    block
-                        .get("hooks")
-                        .and_then(|h| h.as_array())
-                        .is_some_and(|hooks| {
-                            hooks.iter().any(|hook| {
-                                hook.get("command")
-                                    .and_then(|c| c.as_str())
-                                    .is_some_and(is_git_ai_checkpoint_command)
-                            })
-                        })
-                })
-            });
-
-        (hooks_installed, hooks_up_to_date && has_stop_hook)
+        (installed, current)
     }
 
     fn install_hooks_at(
@@ -109,7 +74,7 @@ impl ClaudeCodeInstaller {
             serde_json::from_str(&existing_content)?
         };
 
-        let binary_path_str = normalize_windows_path_for_shell(&params.binary_path);
+        let binary_path_str = super::quoted_binary_path(&params.binary_path);
         let pre_tool_cmd = format!("{} {}", binary_path_str, CLAUDE_PRE_TOOL_CMD);
         let post_tool_cmd = format!("{} {}", binary_path_str, CLAUDE_POST_TOOL_CMD);
 
@@ -144,7 +109,7 @@ impl ClaudeCodeInstaller {
                     hooks.retain(|hook| {
                         hook.get("command")
                             .and_then(|c| c.as_str())
-                            .map(|cmd| !is_git_ai_checkpoint_command(cmd))
+                            .map(|cmd| !is_claude_checkpoint_command(cmd))
                             .unwrap_or(true)
                     });
                     if hooks.is_empty() && before > 0 {
@@ -189,7 +154,7 @@ impl ClaudeCodeInstaller {
 
             for (idx, hook) in hooks_array.iter().enumerate() {
                 if let Some(cmd) = hook.get("command").and_then(|c| c.as_str())
-                    && is_git_ai_checkpoint_command(cmd)
+                    && is_claude_checkpoint_command(cmd)
                     && found_idx.is_none()
                 {
                     found_idx = Some(idx);
@@ -215,7 +180,7 @@ impl ClaudeCodeInstaller {
                             current_idx += 1;
                             true
                         } else if let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) {
-                            let is_dup = is_git_ai_checkpoint_command(cmd);
+                            let is_dup = is_claude_checkpoint_command(cmd);
                             current_idx += 1;
                             !is_dup
                         } else {
@@ -290,7 +255,7 @@ impl ClaudeCodeInstaller {
                         let original_len = hooks_array.len();
                         hooks_array.retain(|hook| {
                             if let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) {
-                                !is_git_ai_checkpoint_command(cmd)
+                                !is_claude_checkpoint_command(cmd)
                             } else {
                                 true
                             }
@@ -331,7 +296,7 @@ impl HookInstaller for ClaudeCodeInstaller {
         "claude-code"
     }
 
-    fn check_hooks(&self, _params: &HookInstallerParams) -> Result<HookCheckResult, GitAiError> {
+    fn check_hooks(&self, params: &HookInstallerParams) -> Result<HookCheckResult, GitAiError> {
         let has_binary = binary_exists("claude");
         let has_dotfiles = claude_config_dir().exists();
 
@@ -365,7 +330,7 @@ impl HookInstaller for ClaudeCodeInstaller {
 
         let content = fs::read_to_string(&settings_path)?;
         let existing: Value = serde_json::from_str(&content).unwrap_or_else(|_| json!({}));
-        let (hooks_installed, hooks_up_to_date) = Self::hook_status(&existing);
+        let (hooks_installed, hooks_up_to_date) = Self::hook_status(&existing, params);
 
         Ok(HookCheckResult {
             tool_installed: true,
@@ -438,7 +403,7 @@ mod tests {
                         hooks.iter().any(|h| {
                             h.get("command")
                                 .and_then(|c| c.as_str())
-                                .map(is_git_ai_checkpoint_command)
+                                .map(is_claude_checkpoint_command)
                                 .unwrap_or(false)
                         })
                     })
@@ -612,7 +577,7 @@ mod tests {
                 !old_hooks.iter().any(|h| {
                     h.get("command")
                         .and_then(|c| c.as_str())
-                        .map(is_git_ai_checkpoint_command)
+                        .map(is_claude_checkpoint_command)
                         .unwrap_or(false)
                 }),
                 "{hook_type}: git-ai should not be in old matcher block after migration"
@@ -698,7 +663,7 @@ mod tests {
                 "my-audit-tool",
                 "user hook should be first"
             );
-            assert!(is_git_ai_checkpoint_command(
+            assert!(is_claude_checkpoint_command(
                 catch_all[1]
                     .get("command")
                     .and_then(|c| c.as_str())
@@ -786,7 +751,7 @@ mod tests {
             assert!(!old_hooks.iter().any(|h| {
                 h.get("command")
                     .and_then(|c| c.as_str())
-                    .map(is_git_ai_checkpoint_command)
+                    .map(is_claude_checkpoint_command)
                     .unwrap_or(false)
             }));
         }
@@ -911,7 +876,7 @@ mod tests {
             assert!(!bash_hooks.iter().any(|h| {
                 h.get("command")
                     .and_then(|c| c.as_str())
-                    .map(is_git_ai_checkpoint_command)
+                    .map(is_claude_checkpoint_command)
                     .unwrap_or(false)
             }));
         }
@@ -1020,7 +985,7 @@ mod tests {
                 !catch_all.iter().any(|h| {
                     h.get("command")
                         .and_then(|c| c.as_str())
-                        .map(is_git_ai_checkpoint_command)
+                        .map(is_claude_checkpoint_command)
                         .unwrap_or(false)
                 }),
                 "{hook_type}: git-ai should be removed"
@@ -1072,7 +1037,7 @@ mod tests {
             assert!(!hooks.iter().any(|h| {
                 h.get("command")
                     .and_then(|c| c.as_str())
-                    .map(is_git_ai_checkpoint_command)
+                    .map(is_claude_checkpoint_command)
                     .unwrap_or(false)
             }));
         }
@@ -1120,7 +1085,7 @@ mod tests {
                 assert!(!hooks.iter().any(|h| {
                     h.get("command")
                         .and_then(|c| c.as_str())
-                        .map(is_git_ai_checkpoint_command)
+                        .map(is_claude_checkpoint_command)
                         .unwrap_or(false)
                 }));
             }
@@ -1167,9 +1132,43 @@ mod tests {
     // ---- check_hooks scenarios ----
 
     #[test]
+    fn task9f3_missing_post_hook_is_not_current() {
+        let settings = json!({"hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": expected_cmd()}]}],
+            "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": expected_cmd()}]}]
+        }});
+        assert_eq!(
+            ClaudeCodeInstaller::hook_status(&settings, &params()),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn task9f3_upgrade_and_uninstall_keep_commands_that_only_mention_us() {
+        let (_dir, path) = setup_test_env();
+        let other = json!({"type": "command", "command": "echo git-ai checkpoint claude --hook-input stdin"});
+        let settings = json!({"hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [other]}],
+            "Stop": [{"matcher": "*", "hooks": [other]}]
+        }});
+        fs::write(&path, settings.to_string()).unwrap();
+        ClaudeCodeInstaller::install_hooks_at(&path, &params(), false).unwrap();
+        for event in ["PreToolUse", "Stop"] {
+            assert_eq!(read_settings(&path)["hooks"][event][0]["hooks"][0], other);
+        }
+        ClaudeCodeInstaller::uninstall_hooks_at(&path, false).unwrap();
+        for event in ["PreToolUse", "Stop"] {
+            assert_eq!(
+                read_settings(&path)["hooks"][event][0]["hooks"],
+                json!([other])
+            );
+        }
+    }
+
+    #[test]
     fn c1_no_hooks_returns_not_installed() {
         let settings = json!({});
-        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings);
+        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings, &params());
         assert!(!installed);
         assert!(!up_to_date);
     }
@@ -1180,10 +1179,11 @@ mod tests {
         let settings = json!({
             "hooks": {
                 "PreToolUse": [{"matcher": "*", "hooks": [{"type":"command","command": cmd}]}],
+                "PostToolUse": [{"matcher": "*", "hooks": [{"type":"command","command": cmd}]}],
                 "Stop": [{"matcher": "*", "hooks": [{"type":"command","command": cmd}]}]
             }
         });
-        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings);
+        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings, &params());
         assert!(installed);
         assert!(up_to_date);
     }
@@ -1199,7 +1199,7 @@ mod tests {
                 "PostToolUse": [{"matcher": "*", "hooks": [{"type":"command","command": cmd}]}]
             }
         });
-        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings);
+        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings, &params());
         assert!(installed);
         assert!(
             !up_to_date,
@@ -1215,7 +1215,7 @@ mod tests {
                 "PreToolUse": [{"matcher": "Write|Edit|MultiEdit", "hooks": [{"type":"command","command": cmd}]}]
             }
         });
-        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings);
+        let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings, &params());
         assert!(installed, "should be considered installed");
         assert!(!up_to_date, "should not be up-to-date when on old matcher");
     }

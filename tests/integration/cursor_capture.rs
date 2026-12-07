@@ -506,11 +506,11 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
     let repo = TestRepo::new_with_daemon_scope(DaemonTestScope::NoDaemon);
     let path = repo.test_home_path().join(".cursor/hooks.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let other = json!({"command": "/opt/numbat/numbat hook"});
+    let other = json!({"command": "echo git-ai checkpoint cursor --hook-input stdin"});
     let ours = json!({"command": "/old/git-ai checkpoint cursor --hook-input stdin"});
     // An install from before this change, next to another vendor's hooks.
     let before = json!({"version": 1, "hooks": {
-        "preToolUse": [other, ours], "postToolUse": [ours], "stop": [other],
+        "preToolUse": [other, ours, ours], "postToolUse": [ours], "stop": [other],
         "beforeReadFile": [other],
     }});
     fs::write(&path, before.to_string()).unwrap();
@@ -530,7 +530,9 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
             .unwrap()
             .iter()
             .filter_map(|hook| hook["command"].as_str())
-            .filter(|command| command.contains("checkpoint cursor"))
+            .filter(|command| {
+                git_ai::mdm::utils::is_git_ai_agent_checkpoint_command(command, "cursor")
+            })
             .collect();
         assert_eq!(commands.len(), 1, "{event}");
         assert!(!commands[0].starts_with("/old/"), "{event}");
@@ -539,6 +541,11 @@ fn test_install_adds_stop_and_keeps_other_hooks() {
         assert_eq!(installed["hooks"][event][0], other, "{event}");
     }
 
+    assert_eq!(
+        run("install-hooks"),
+        installed,
+        "second install is idempotent"
+    );
     let removed = run("uninstall-hooks");
     assert_eq!(
         removed["hooks"],

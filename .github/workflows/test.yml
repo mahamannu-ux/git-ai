@@ -124,6 +124,7 @@ jobs:
           node-version: '22'
 
       - name: Install Graphite CLI
+        if: runner.os != 'Windows'
         run: npm install -g @withgraphite/graphite-cli@stable
 
       - name: Install Task
@@ -313,12 +314,16 @@ jobs:
 
           $selectedModules = @($shards[$shardIndex].Modules)
           $skipArgs = @(
+            # Graphite's current CLI is not supported by this Windows lane.
+            # Keep the exclusion in CI; Unix and local runs retain the tests.
+            "--skip graphite::"
             $moduleInfos |
               Where-Object { $selectedModules -notcontains $_.Name } |
               ForEach-Object { "--skip $($_.Name)::" }
           ) -join " "
 
           Write-Host "Running Windows integration shard $($shardIndex + 1)/$shardCount"
+          Write-Host "Skipping graphite:: on Windows (CLI compatibility prerequisite)"
           Write-Host "Estimated source-test load: $($shards[$shardIndex].Load)"
           Write-Host "Selected modules:"
           $selectedModules | Sort-Object | ForEach-Object { Write-Host "  $_" }

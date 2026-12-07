@@ -4,9 +4,9 @@ use crate::mdm::hook_installer::{
 };
 use crate::mdm::utils::{
     MIN_CURSOR_VERSION, generate_diff, get_editor_version, home_dir, install_vsc_editor_extension,
-    is_vsc_editor_extension_installed, parse_version, resolve_editor_cli,
-    settings_paths_for_products, should_process_settings_target, version_meets_requirement,
-    write_atomic,
+    is_git_ai_agent_checkpoint_command, is_vsc_editor_extension_installed, parse_version,
+    resolve_editor_cli, settings_paths_for_products, should_process_settings_target,
+    version_meets_requirement, write_atomic,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -30,8 +30,32 @@ impl CursorInstaller {
     }
 
     fn is_cursor_checkpoint_command(cmd: &str) -> bool {
-        cmd.contains("git-ai checkpoint cursor")
-            || (cmd.contains("git-ai") && cmd.contains("checkpoint") && cmd.contains("cursor"))
+        is_git_ai_agent_checkpoint_command(cmd, "cursor")
+    }
+
+    fn hook_status(existing: &Value, params: &HookInstallerParams) -> (bool, bool) {
+        let desired = format!(
+            "{} {}",
+            super::quoted_binary_path(&params.binary_path),
+            CURSOR_CHECKPOINT_CMD
+        );
+        let mut installed = false;
+        let mut current = true;
+        for event in CURSOR_HOOK_EVENTS {
+            let ours: Vec<_> = existing["hooks"][event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|hook| {
+                    hook["command"]
+                        .as_str()
+                        .is_some_and(Self::is_cursor_checkpoint_command)
+                })
+                .collect();
+            installed |= !ours.is_empty();
+            current &= ours.len() == 1 && ours[0]["command"].as_str() == Some(&desired);
+        }
+        (installed, current)
     }
 }
 
@@ -44,7 +68,7 @@ impl HookInstaller for CursorInstaller {
         "cursor"
     }
 
-    fn check_hooks(&self, _params: &HookInstallerParams) -> Result<HookCheckResult, GitAiError> {
+    fn check_hooks(&self, params: &HookInstallerParams) -> Result<HookCheckResult, GitAiError> {
         let resolved_cli = resolve_editor_cli("cursor");
         let has_cli = resolved_cli.is_some();
         let has_dotfiles = home_dir().join(".cursor").exists();
@@ -85,26 +109,11 @@ impl HookInstaller for CursorInstaller {
         let content = fs::read_to_string(&hooks_path)?;
         let existing: Value = serde_json::from_str(&content).unwrap_or_else(|_| json!({}));
 
-        let installed_events = CURSOR_HOOK_EVENTS
-            .iter()
-            .filter(|event| {
-                existing
-                    .get("hooks")
-                    .and_then(|hooks| hooks.get(**event)?.as_array())
-                    .is_some_and(|hooks| {
-                        hooks.iter().any(|hook| {
-                            hook.get("command")
-                                .and_then(|command| command.as_str())
-                                .is_some_and(Self::is_cursor_checkpoint_command)
-                        })
-                    })
-            })
-            .count();
-
+        let (hooks_installed, hooks_up_to_date) = Self::hook_status(&existing, params);
         Ok(HookCheckResult {
             tool_installed: true,
-            hooks_installed: installed_events > 0,
-            hooks_up_to_date: installed_events == CURSOR_HOOK_EVENTS.len(),
+            hooks_installed,
+            hooks_up_to_date,
         })
     }
 
@@ -139,8 +148,12 @@ impl HookInstaller for CursorInstaller {
         };
 
         // Build commands with absolute path
-        let command = format!("{} {}", params.binary_path.display(), CURSOR_CHECKPOINT_CMD);
-        let desired_hooks = [json!({ "command": command })];
+        let command = format!(
+            "{} {}",
+            super::quoted_binary_path(&params.binary_path),
+            CURSOR_CHECKPOINT_CMD
+        );
+        let desired_hook = json!({ "command": command });
 
         // Merge desired into existing
         let mut merged = existing.clone();
@@ -163,44 +176,20 @@ impl HookInstaller for CursorInstaller {
                 .cloned()
                 .unwrap_or_default();
 
-            // Update outdated git-ai checkpoint commands (or add if missing)
-            for desired_hook in &desired_hooks {
-                let desired_cmd = desired_hook.get("command").and_then(|c| c.as_str());
-                if desired_cmd.is_none() {
-                    continue;
-                }
-                let desired_cmd = desired_cmd.unwrap();
-
-                // Look for existing git-ai checkpoint cursor commands
-                let mut found_idx = None;
-                let mut needs_update = false;
-
-                for (idx, existing_hook) in existing_hooks.iter().enumerate() {
-                    if let Some(existing_cmd) =
-                        existing_hook.get("command").and_then(|c| c.as_str())
-                        && Self::is_cursor_checkpoint_command(existing_cmd)
-                    {
-                        found_idx = Some(idx);
-                        if existing_cmd != desired_cmd {
-                            needs_update = true;
-                        }
-                        break;
-                    }
-                }
-
-                match found_idx {
-                    Some(idx) if needs_update => {
-                        existing_hooks[idx] = desired_hook.clone();
-                    }
-                    Some(_) => {
-                        // Already up to date, skip
-                    }
-                    None => {
-                        // No existing command, add new one
-                        existing_hooks.push(desired_hook.clone());
-                    }
-                }
-            }
+            let position = existing_hooks.iter().position(|hook| {
+                hook["command"]
+                    .as_str()
+                    .is_some_and(Self::is_cursor_checkpoint_command)
+            });
+            existing_hooks.retain(|hook| {
+                !hook["command"]
+                    .as_str()
+                    .is_some_and(Self::is_cursor_checkpoint_command)
+            });
+            let position = position
+                .unwrap_or(existing_hooks.len())
+                .min(existing_hooks.len());
+            existing_hooks.insert(position, desired_hook.clone());
 
             // Write back merged hooks for this hook type
             if let Some(obj) = hooks_obj.as_object_mut() {
@@ -365,6 +354,25 @@ mod tests {
     use crate::mdm::utils::clean_path;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn task9f3_current_requires_every_event_and_current_binary_without_duplicates() {
+        let params = HookInstallerParams {
+            binary_path: create_test_binary_path(),
+        };
+        let command = format!("{} {}", params.binary_path.display(), CURSOR_CHECKPOINT_CMD);
+        let hook = json!({"command": command});
+        let mut hooks =
+            json!({"hooks": {"preToolUse": [hook], "postToolUse": [hook], "stop": [hook]}});
+        assert_eq!(CursorInstaller::hook_status(&hooks, &params), (true, true));
+        hooks["hooks"]["stop"] = json!([]);
+        assert_eq!(CursorInstaller::hook_status(&hooks, &params), (true, false));
+        hooks["hooks"]["stop"] =
+            json!([{ "command": "/old/git-ai checkpoint cursor --hook-input stdin" }]);
+        assert_eq!(CursorInstaller::hook_status(&hooks, &params), (true, false));
+        hooks["hooks"]["stop"] = json!([hook, hook]);
+        assert_eq!(CursorInstaller::hook_status(&hooks, &params), (true, false));
+    }
 
     fn setup_test_env() -> (TempDir, PathBuf) {
         let temp_dir = TempDir::new().unwrap();

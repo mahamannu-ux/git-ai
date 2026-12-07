@@ -576,6 +576,33 @@ pub fn is_git_ai_checkpoint_command(cmd: &str) -> bool {
     cmd.contains("git-ai") && cmd.contains("checkpoint")
 }
 
+/// Match the command shape our agent installers write, including their two
+/// silent guards. Merely mentioning GitAI in another owner's command does not
+/// transfer ownership to us. Old binary paths still match so upgrades can move
+/// an existing hook to the current binary.
+pub fn is_git_ai_agent_checkpoint_command(cmd: &str, agent: &str) -> bool {
+    let command = cmd.trim();
+    let command = command
+        .strip_suffix(">/dev/null 2>&1 || true")
+        .or_else(|| command.strip_suffix(">NUL 2>&1 || exit 0"))
+        .or_else(|| command.strip_suffix("2>/dev/null || true"))
+        .unwrap_or(command)
+        .trim_end();
+    let Some((program, args)) = command.rsplit_once(" checkpoint ") else {
+        return false;
+    };
+    if args != agent && args != format!("{agent} --hook-input stdin") {
+        return false;
+    }
+    // Windows paths have historically been emitted with backslashes. Normalize
+    // these before shell tokenization rather than treating them as escapes.
+    let normalized = program.replace('\\', "/");
+    let Some(words) = shlex::split(&normalized) else {
+        return false;
+    };
+    words.len() == 1 && matches!(words[0].rsplit('/').next(), Some("git-ai" | "git-ai.exe"))
+}
+
 /// Generate a diff between old and new content
 pub fn generate_diff(path: &Path, old_content: &str, new_content: &str) -> String {
     let changes = compute_line_changes(old_content, new_content);
@@ -1018,6 +1045,34 @@ mod tests {
         assert!(!is_git_ai_checkpoint_command("git status"));
         assert!(!is_git_ai_checkpoint_command("checkpoint"));
         assert!(!is_git_ai_checkpoint_command("git-ai"));
+    }
+
+    #[test]
+    fn task9f3_agent_hook_ownership_is_exact_and_legacy_paths_can_upgrade() {
+        for command in [
+            "/old/git-ai checkpoint cursor --hook-input stdin",
+            "'/old tools/git-ai' checkpoint cursor --hook-input stdin",
+            r#""C:\old tools\git-ai.exe" checkpoint cursor --hook-input stdin"#,
+            "/old/git-ai checkpoint cursor",
+            "git-ai checkpoint cursor 2>/dev/null || true",
+        ] {
+            assert!(
+                is_git_ai_agent_checkpoint_command(command, "cursor"),
+                "{command}"
+            );
+        }
+        for command in [
+            "echo git-ai checkpoint cursor --hook-input stdin",
+            "/opt/git-ai-helper checkpoint cursor --hook-input stdin",
+            "git-ai checkpoint cursor-background --hook-input stdin",
+            "git-ai checkpoint claude --hook-input stdin",
+            "git-ai checkpoint cursor --hook-input stdin; echo other",
+        ] {
+            assert!(
+                !is_git_ai_agent_checkpoint_command(command, "cursor"),
+                "{command}"
+            );
+        }
     }
 
     #[test]
