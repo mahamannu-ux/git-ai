@@ -6,7 +6,7 @@ Branch `task/Task20-endpoint-fixes-gitai` from `main` `4315b46fe`. It carries se
 
 | Part | Item | Status |
 |---|---|---|
-| 1 | Sessions a and b rebased onto `main` `4315b46fe` | ✅ one conflict, both sides kept; 🟡 founder full `cargo test` |
+| 1 | Sessions a and b rebased onto `main` `4315b46fe` | ✅ one conflict, both sides kept; founder full `cargo test` passed 2026-12-07 |
 | 2 | IT-T20f-02 live-KMS bundle and lease on the Endpoint | ✅ fixtures from the founder's KMS run (2026-12-06), checked in; test passes and no longer skips |
 | 3 | W62: findings in an enrolled repository say `enrolled` | ✅ unit and `TestRepo` tests (sandbox); 🟡 founder live check on the next installed build |
 
@@ -53,9 +53,10 @@ Branch `task/Task20-endpoint-fixes-gitai` from `main` `4315b46fe`. It carries se
 - `tests/integration/security_repository_folders.rs` (`TestRepo`): `enrolled_working_tree_is_remembered_and_matches_numbats_hash`, `without_a_trackai_delivery_policy_no_folder_is_remembered`.
 - `tests/trust_kms_live.rs`: both IT-T20f-02 tests now run on the checked-in fixtures.
 - Sandbox runs (Intel Mac), after the review fixes: `cargo test --lib -- security::` 89 passed; `--lib -- telemetry_worker day_one process_timeout mdm::` 309; `--test integration security_repository_folders` 2; `commit_metric_metadata` 3 (before the fixes); `--test trust_kms_live` 2; clippy clean on the touched files. The full `cargo test` is the founder's run (CI is blocked).
+- **Founder's full run (Intel Mac, 2026-12-07, at `ced8e4263`):** `cargo test --no-fail-fast -- --skip debug_diagnostics`: every binary `ok`, 0 failed (lib 2439 passed, integration 3417 passed / 91 ignored); `debug_diagnostics` alone: 1 passed. Two earlier attempts showed the known harness noise, not regressions (AGENTS.md gotcha 14). First, `debug_diagnostics` timed out under full parallel load and restarted the shared test daemon, so every later integration test failed. Second, `git::sync_authorship::tests::fetch_missing_notes_pulls_sources_from_http_backend_when_refs_fetch_fails` (code this branch does not touch) failed once under load and passed alone. Run `debug_diagnostics` separately on this Mac.
 - Independent review (a fresh review subagent, 2026-12-07): the rebase and fixtures were clean; the hash port was correct. One must-fix: the hash duplicated `records::hash_project_path`, so the code reuses it now. Five should-fixes, all fixed: a folder without a remote was skipped for the whole run; every 2-second tick opened the queue a second time to build the map (it now uses the shipper's open queue); the daemon-side write opened the whole queue with a 5-second busy wait; eviction counted first sighting rather than last; the person-decision limitation was undocumented. The symlink test now runs on Unix only.
 
-## Cross-agent review (Codex, 2026-12-07): fix first, 3 items, all fixed
+## Cross-agent review (Codex, 2026-12-07): fix first, 3 items, all fixed; re-review at `ced8e4263`: ready to push
 1. **P1, slow Keychain denial could delete queued records** (session a4 code). The pause now starts when the store answers, not when the read began (`src/auth/machine_credentials.rs` `load_with_backoff` reads a clock before and after). A refused managed-store read is now reported as `MetricDeliveryRuntimeError::CredentialLocked` instead of `CredentialNotFound`, and security delivery keeps the rows for it, whether or not a pause is still running (`src/security/delivery.rs` `credential_miss`). Tests: `a_slow_denial_still_gets_the_full_pause` (a 60-second denial), `managed_store_refusal_is_reported_as_locked_not_missing`, `a_refused_credential_read_keeps_rows_and_a_missing_one_does_not`.
 2. **P2, stale folder mappings could assign the wrong repository.** Fixed as described in decision 2, with a 10-minute note refresh. Test: `stale_folders_never_carry_the_old_repository_id` (unchanged, changed remote, removed remote, reused folder, checkout deleted inside another repository).
 3. **P2, credential health in uploaded debug logs** (session a4 code). The backoff log line is removed: every tracing level can reach the uploaded daemon log with `GIT_AI_DEBUG=1`. The local report stays the forwarder state (`git-ai fleet security status`).
@@ -63,7 +64,7 @@ Sandbox after the fixes: `cargo test --lib -- security:: telemetry_worker day_on
 
 ## Integration test impact
 - IT-T20f-02: ✅ in the sandbox on real KMS signatures; runs in every `cargo test` from now on. Non-blocking once the founder's full run passes.
-- **FOUNDER:** full `cargo test` on this branch. Blocking: the PR.
+- ~~**FOUNDER:** full `cargo test` on this branch. Blocking: the PR.~~ Passed 2026-12-07 (see Test coverage).
 - **FOUNDER:** on the next installed build (Task9f3), raise a finding from an agent started in the enrolled lab repository's root after one agent edit there, and confirm the server shows `enrolled` with the lab repository's ID. Blocking: W62 ✅.
 - E20-08 and E20-09 reruns from session b still apply. Nothing here changes the meaning of E20-01/02/06/08/09. One change: from this build, findings in enrolled repositories carry `repository.kind = enrolled`, where every earlier build sent `not_enrolled`.
 
