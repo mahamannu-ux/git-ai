@@ -8,12 +8,12 @@ Branch: `task/Task9f3-intel-lifecycle-gitai`; base `origin/main` at
 
 | Item | Status |
 |---|---|
-| Required attribution events | 🟡 Ownership, status and upgrade fixes reviewed at `191f5e23f`; final founder full suite pending on the fixed code. |
+| Required attribution events | ✅ Engineering scope: ownership/status/upgrade fixes reviewed at `191f5e23f`; final founder full suite passed at `d201e083c`. Native package checks remain separate below. |
 | Release smoke on both Macs | 🟡 Procedure written in `docs/task9-release-smoke.md`; neither device rerun. |
 | Windows Graphite hygiene | 🟡 Windows CI excludes `graphite::*` and skips installing its CLI; hosted CI not run. |
 | Intel IT-T9-02 | ⬜ Current package build and checkpoints 1–5 not rerun. |
 | Jamf IT-T9-03 | ⬜ Deferred for discussion with the founder after the Intel lane; no procurement requested or prerequisites confirmed. |
-| Review | ✅ Claude: ready to push at `191f5e23f`, conditional on the final full Cargo suite. |
+| Review | ✅ Claude: ready to push at `191f5e23f`; full-suite condition satisfied at `d201e083c`. |
 
 ## Implemented interfaces
 
@@ -73,7 +73,9 @@ zero failures; formatting and lint passed. The tests cover POSIX and Windows
 legacy spellings on the Intel test host; native Windows CI remains pending.
 
 Claude re-reviewed `191f5e23f` without rerunning tests and returned **ready to
-push**, conditional on the founder's full suite before merge.
+push**, conditional on the founder's full suite before merge. That condition
+was satisfied by the founder at `d201e083c` on 2026-12-07; only this handoff
+changed between the reviewed code and the tested HEAD.
 
 Non-blocking limitation from review: legacy unquoted paths containing shell
 metacharacters, including parentheses in `C:\Program Files (x86)\...`, are
@@ -103,10 +105,26 @@ to reclaim ambiguous shell expressions.
   that filtered diagnostics test passed separately (1 passed, zero failed)
   with `TEST_THREADS=1`. Other binaries and doc tests also passed with zero
   failures; existing ignored tests were not promoted to passed.
+- **Final founder full gate, 2026-12-07, tested HEAD `d201e083c`, code
+  `191f5e23f`, Rust 1.93.0:** every default Cargo test target and doctests
+  passed. The full run had 6,133 passed / zero failed / 97 ignored across
+  21 summaries; the separately run diagnostic added 1 passed / zero failed.
+  Combined: **6,134 passed, zero failed, 97 ignored**. Library: 2,452 passed /
+  1 ignored. Integration: 3,418 passed / 91 ignored / 1 filtered; the filtered
+  diagnostic passed separately (18.08 s). The full integration target took
+  1,814.51 s. Exact command: `task test CARGO_TEST_ARGS=--no-fail-fast
+  EXTRA_TEST_BINARY_ARGS="--skip debug_diagnostics" TEST_THREADS=4`, followed
+  by `task test CARGO_TEST_ARGS="--test integration"
+  TEST_FILTER=debug_diagnostics TEST_THREADS=1`. Final logs:
+  `target/task9f3-final-full-suite.log` and
+  `target/task9f3-final-diagnostics.log`. No tests were rerun when recording
+  this result; this subsequent change is documentation only.
 - Formatting and `git diff --check` pass; workflow YAML parses. PowerShell
   execution/Windows hosted CI remain pending. Logs are local under
   `target/task9f3-{lint,full-suite,diagnostics}.log`; no tests were rerun while
   recording these founder results.
+- Hosted CI is reported blocked by the lead/founder; the PR body records the
+  local gates above. No hosted CI pass or native Windows pass is claimed.
 - The first script-contract run was 20 passed / 1 failed: macOS Perl/shasum
   aborted under this session's unsupported `C.UTF-8` locale. Running shasum
   directly reproduced the environment failure. All three contract binaries
@@ -120,10 +138,9 @@ to reclaim ambiguous shell expressions.
 
 ## Integration test impact
 
-No new IT IDs. The earlier full Cargo suite passed at `c0865a89a`; the source
-fix at `191f5e23f` requires its own final full run before push/merge. Independent
-review is complete, conditional on that run. None of these tests replaces the
-live package gates.
+No new IT IDs. Independent review and the final full Cargo gate are complete
+for the fixed code. Push/PR/merge are founder-owned next steps. None of these
+tests replaces the live package gates.
 
 | ID / gate | Required evidence | Status / gating |
 |---|---|---|
@@ -140,10 +157,16 @@ handoff. Blocking: this PR.~~ Passed 2026-12-07 at `c0865a89a`.
 (`42e4629ef`). Blocking: push/merge.~~ Claude accepted `191f5e23f` on
 2026-12-07, conditional on the final full suite.
 
-**FOUNDER:** run the complete Cargo suite on the fixed code, with
+~~**FOUNDER:** run the complete Cargo suite on the fixed code, with
 `debug_diagnostics` separately. Blocking: push/merge. The commands in the
 founder gate select Rust 1.93.0 and the C locale, show live progress and retain
-local logs. The previous full run does not satisfy this new source revision.
+local logs.~~ Passed 2026-12-07 at `d201e083c`; the fixed source is `191f5e23f`.
+
+**FOUNDER:** push, open the PR with this handoff as its body, run
+`/Users/manishmahajan/AIProjects/TrackAI-v1/scripts/pr-preflight.sh
+task/Task9f3-intel-lifecycle-gitai`, then merge with a merge commit. Blocking:
+building the exact main acceptance package for IT-T9-02. If preflight finds
+conflicts or new overlapping code, stop for rebase/verification before merge.
 
 Use one founder gate at a time for live actions;
 rotation/revoke still require scoped dry runs and explicit confirmation.
@@ -175,5 +198,5 @@ Jamf tenant/APNs setup/enrollment are still pending, not passed.
 ## Effort
 
 Initial estimate: 4–6 hours for hooks/docs/CI/full tests; another 2–3 hours
-founder-assisted lifecycle. Actual remains open while the final full suite
-and live gates are pending. No final closeout or completed Task9 claim yet.
+founder-assisted lifecycle. Actual remains open while merge and live gates
+are pending. No final closeout or completed Task9 claim yet.
