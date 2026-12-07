@@ -460,6 +460,15 @@ impl SecurityRecordQueue {
         upsert_repository_folder(&mut connection, folder, repository_url, seen_at)
     }
 
+    /// Drops a remembered folder that is no longer that repository's checkout.
+    pub fn forget_repository_folder(&self, folder: &str) -> Result<(), GitAiError> {
+        self.connection.execute(
+            "DELETE FROM security_repository_folders WHERE folder=?1",
+            params![folder],
+        )?;
+        Ok(())
+    }
+
     /// Every remembered (folder, normalized repository URL).
     pub fn repository_folders(&self) -> Result<Vec<(String, String)>, GitAiError> {
         Ok(self

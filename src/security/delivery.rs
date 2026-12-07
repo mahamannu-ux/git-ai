@@ -2,7 +2,9 @@
 
 use crate::api::client::ApiContext;
 use crate::error::GitAiError;
-use crate::metrics::delivery::{MetricDeliveryHealthBinding, MetricDeliveryRuntime};
+use crate::metrics::delivery::{
+    MetricDeliveryHealthBinding, MetricDeliveryRuntime, MetricDeliveryRuntimeError,
+};
 use crate::security::activation::{SecurityLeaseContext, configured_lease_context};
 use crate::security::delivery_queue::{QueuedSecurityRecord, SecurityRecordQueue, is_numbat_kind};
 use crate::security::records::minimize_queued;
@@ -424,16 +426,24 @@ pub fn flush_configured_security_records(now: u64) -> Result<SecurityFlushResult
         configured_lease_context(),
         now,
         |binding| {
-            runtime.credential_for_health_binding(binding).map_err(|_| {
-                if crate::auth::machine_credentials::native_credential_reads_paused() {
-                    CredentialMiss::Paused
-                } else {
-                    CredentialMiss::Unavailable
-                }
-            })
+            runtime
+                .credential_for_health_binding(binding)
+                .map_err(|error| credential_miss(&error))
         },
         upload_security_records,
     )
+}
+
+/// A refused read (however long the person took to answer) or an active pause
+/// keeps the rows; only a credential that is really absent ends them.
+fn credential_miss(error: &MetricDeliveryRuntimeError) -> CredentialMiss {
+    if matches!(error, MetricDeliveryRuntimeError::CredentialLocked { .. })
+        || crate::auth::machine_credentials::native_credential_reads_paused()
+    {
+        CredentialMiss::Paused
+    } else {
+        CredentialMiss::Unavailable
+    }
 }
 
 #[cfg(test)]
@@ -444,6 +454,23 @@ mod tests {
     use crate::security::tail::{FileIdentity, TailRead};
     use chrono::{NaiveDate, TimeZone, Utc};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_refused_credential_read_keeps_rows_and_a_missing_one_does_not() {
+        let key_id = || "company-a-key-id".to_string();
+        assert_eq!(
+            credential_miss(&MetricDeliveryRuntimeError::CredentialLocked { key_id: key_id() }),
+            CredentialMiss::Paused
+        );
+        if !crate::auth::machine_credentials::native_credential_reads_paused() {
+            assert_eq!(
+                credential_miss(&MetricDeliveryRuntimeError::CredentialNotFound {
+                    key_id: key_id()
+                }),
+                CredentialMiss::Unavailable
+            );
+        }
+    }
 
     struct Lease(SecurityDataSettings);
     impl SecurityLeaseContext for Lease {
