@@ -1,0 +1,33 @@
+src/security/records.rs
+  s_28abaa5ffddb89::t_f09d51e3177957 672,757-790
+docs/task20-endpoint-fixes-handoff.md
+  s_28abaa5ffddb89::t_35a3bde33f1b8b 1-64
+src/security/day_one_scan.rs
+  s_28abaa5ffddb89::t_9ab123537a3a22 304,311,366-367,396,498-501
+tests/integration/security_repository_folders.rs
+  s_28abaa5ffddb89::t_2097c017d3b90f 8-9,84
+src/security/delivery_queue.rs
+  s_28abaa5ffddb89::t_3d2e6b08da16ea 21-24,157,443-460,925-948
+src/security/repository_folders.rs
+  s_28abaa5ffddb89::t_c3c1c5768bbb04 7-9,15-17,19,21-24,42-43,51-58,60,64-69,74-78,80,83-86,92-94,100-112,114,118,142-150
+src/security/shipper.rs
+  s_28abaa5ffddb89::t_7136f4b7593d09 239,243,257-258,264
+src/daemon/telemetry_worker.rs
+  s_28abaa5ffddb89::t_aef0b1076d1b42 558-562,567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "26f0def813071c29ae3cf00b4256933d6c1cec13",
+  "prompts": {},
+  "sessions": {
+    "s_28abaa5ffddb89": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "484bbb95-f56d-430f-acad-81e680ba84cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
