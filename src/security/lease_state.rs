@@ -69,6 +69,10 @@ pub struct DurableSecurityState {
     pub applied_bundle_bytes: Option<Vec<u8>>,
     #[serde(default)]
     pub acknowledgements: BTreeMap<String, PersistedAcknowledgement>,
+    /// Newest `issued_at` ever accepted. It survives a state reset, so a
+    /// replayed older lease can never be accepted again.
+    #[serde(default)]
+    pub newest_lease_issued_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub last_trusted: BTreeMap<String, TrustedDocumentRef>,
     pub trusted_time_floor: Option<String>,
@@ -171,8 +175,10 @@ impl LeaseStateStore {
     }
 
     pub fn discard_untrusted(&self) -> Result<(), GitAiError> {
+        let previous = self.snapshot();
         let empty = DurableSecurityState {
-            acknowledgements: self.snapshot().acknowledgements,
+            acknowledgements: previous.acknowledgements,
+            newest_lease_issued_at: previous.newest_lease_issued_at,
             ..Default::default()
         };
         self.write_atomic(&empty)?;

@@ -1,8 +1,7 @@
 //! TrackAI machine credentials stored only in the native user credential store.
 
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
 #[cfg(all(feature = "keyring", any(target_os = "macos", windows)))]
@@ -81,7 +80,8 @@ impl MachineCredentialStore for NativeMachineCredentialStore {
 
     fn load(&self, key_id: &str) -> Result<MachineCredential, MachineCredentialError> {
         validate_key_id(key_id)?;
-        let credential = MachineCredential::parse(native_load(key_id)?)?;
+        let raw = load_with_backoff(&NATIVE_LOAD_BACKOFF, Instant::now, || native_load(key_id))?;
+        let credential = MachineCredential::parse(raw)?;
         if credential.key_id() != key_id {
             return Err(corrupt());
         }
@@ -151,6 +151,80 @@ impl Drop for MemoryMachineCredentialStore {
     }
 }
 
+/// First pause after a denied or unavailable credential-store read.
+const LOAD_BACKOFF_FIRST: Duration = Duration::from_secs(30);
+/// Longest pause; the daemon tries again at most this often.
+const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// Pauses native credential reads after the store refuses one.
+///
+/// On macOS each read of a denied Keychain item can show a prompt, and the
+/// daemon's security tick reads every few seconds (2026-11-27). After a
+/// `Locked` read (denied, cancelled, locked, or interaction not allowed) no
+/// read reaches the store until the pause ends; the pause doubles up to
+/// [`LOAD_BACKOFF_MAX`] while reads keep failing and resets on success. The
+/// state is per process, so `git-ai bg restart` (or any new CLI process) tries
+/// again at once. Callers see `Locked`, so delivery stays closed.
+///
+/// The pause is shared by every key and the lock is held during the read on
+/// purpose: two daemon workers must never raise two prompts at once. A worker
+/// that needs the store while a prompt is open waits for that answer.
+#[derive(Debug, Default)]
+struct LoadBackoff {
+    until: Option<Instant>,
+    delay: Option<Duration>,
+}
+
+static NATIVE_LOAD_BACKOFF: Mutex<LoadBackoff> = Mutex::new(LoadBackoff {
+    until: None,
+    delay: None,
+});
+
+/// `clock` is read before and after `read`: the pause starts when the store
+/// answers, so a person who takes a minute to deny a prompt still gets the
+/// full pause.
+fn load_with_backoff(
+    backoff: &Mutex<LoadBackoff>,
+    clock: impl Fn() -> Instant,
+    read: impl FnOnce() -> Result<String, MachineCredentialError>,
+) -> Result<String, MachineCredentialError> {
+    let mut state = backoff.lock().map_err(|_| locked())?;
+    if state.until.is_some_and(|until| clock() < until) {
+        return Err(locked());
+    }
+    let result = read();
+    match &result {
+        Err(error) if error.code == MachineCredentialStoreCode::Locked => {
+            let delay = state.delay.map_or(LOAD_BACKOFF_FIRST, |delay| {
+                (delay * 2).min(LOAD_BACKOFF_MAX)
+            });
+            state.delay = Some(delay);
+            state.until = Some(clock() + delay);
+            // No log line: every tracing level can reach the uploaded daemon
+            // log (`GIT_AI_DEBUG=1`), and this is local health. The local
+            // report is the forwarder state (`git-ai fleet security status`).
+        }
+        // Missing and corrupt answers come back without a prompt; only a
+        // successful read clears an earlier pause.
+        Ok(_) => *state = LoadBackoff::default(),
+        Err(_) => {}
+    }
+    result
+}
+
+/// True while native credential reads are paused after a denial. Lets callers
+/// tell a transient refusal (keep the work) from a missing credential.
+pub fn native_credential_reads_paused() -> bool {
+    reads_paused(&NATIVE_LOAD_BACKOFF, Instant::now())
+}
+
+fn reads_paused(backoff: &Mutex<LoadBackoff>, now: Instant) -> bool {
+    backoff
+        .lock()
+        .map(|state| state.until.is_some_and(|until| now < until))
+        .unwrap_or(true)
+}
+
 pub fn default_machine_credential_store() -> Arc<dyn MachineCredentialStore> {
     Arc::new(NativeMachineCredentialStore)
 }
@@ -171,7 +245,6 @@ fn corrupt() -> MachineCredentialError {
         code: MachineCredentialStoreCode::Corrupt,
     }
 }
-#[cfg(any(test, all(feature = "keyring", any(target_os = "macos", windows))))]
 fn locked() -> MachineCredentialError {
     MachineCredentialError {
         code: MachineCredentialStoreCode::Locked,
@@ -256,5 +329,97 @@ mod tests {
             store.load("ABCDEFGHIJKLMNOP").err().unwrap().code,
             MachineCredentialStoreCode::Missing
         );
+    }
+
+    #[test]
+    fn denied_reads_back_off_doubling_to_fifteen_minutes_and_reset_on_success() {
+        let backoff = Mutex::new(LoadBackoff::default());
+        let start = Instant::now();
+        let reads = std::cell::Cell::new(0);
+        let denied = || {
+            reads.set(reads.get() + 1);
+            Err(locked())
+        };
+
+        // The first denial pauses for 30 s; reads inside it never reach the
+        // store, so the user sees no new prompt.
+        assert!(load_with_backoff(&backoff, move || start, denied).is_err());
+        assert_eq!(reads.get(), 1);
+        for seconds in [2, 4, 29] {
+            let error = load_with_backoff(
+                &backoff,
+                move || start + Duration::from_secs(seconds),
+                denied,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, MachineCredentialStoreCode::Locked);
+        }
+        assert_eq!(reads.get(), 1);
+        assert!(reads_paused(&backoff, start + Duration::from_secs(29)));
+        assert!(!reads_paused(&backoff, start + Duration::from_secs(30)));
+
+        // Each further denial doubles the pause, capped at 15 minutes.
+        let mut now = start;
+        let mut expected = Vec::new();
+        for _ in 0..7 {
+            let delay = backoff.lock().unwrap().delay.unwrap();
+            expected.push(delay.as_secs());
+            now += delay;
+            assert!(load_with_backoff(&backoff, move || now, denied).is_err());
+        }
+        assert_eq!(expected, vec![30, 60, 120, 240, 480, 900, 900]);
+        assert_eq!(reads.get(), 8);
+
+        // A successful read after the pause clears it.
+        now += LOAD_BACKOFF_MAX;
+        assert_eq!(
+            load_with_backoff(&backoff, move || now, || Ok("value".into())).unwrap(),
+            "value"
+        );
+        assert!(backoff.lock().unwrap().until.is_none());
+        assert!(load_with_backoff(&backoff, move || now, || Ok("again".into())).is_ok());
+    }
+
+    /// A person may leave a Keychain prompt open for a minute before denying
+    /// it: the pause counts from the answer, not from the start of the read.
+    #[test]
+    fn a_slow_denial_still_gets_the_full_pause() {
+        let backoff = Mutex::new(LoadBackoff::default());
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        let reads = std::cell::Cell::new(0);
+        let slow_denial = || {
+            reads.set(reads.get() + 1);
+            clock.set(clock.get() + Duration::from_secs(60));
+            Err(locked())
+        };
+        assert!(load_with_backoff(&backoff, || clock.get(), slow_denial).is_err());
+        let answered = start + Duration::from_secs(60);
+        assert!(reads_paused(&backoff, answered + Duration::from_secs(29)));
+        assert!(!reads_paused(&backoff, answered + Duration::from_secs(30)));
+        clock.set(answered + Duration::from_secs(29));
+        assert!(load_with_backoff(&backoff, || clock.get(), slow_denial).is_err());
+        assert_eq!(reads.get(), 1, "no second prompt inside the pause");
+    }
+
+    #[test]
+    fn missing_and_corrupt_reads_do_not_pause_the_store() {
+        let backoff = Mutex::new(LoadBackoff::default());
+        let now = Instant::now();
+        for code in [
+            MachineCredentialStoreCode::Missing,
+            MachineCredentialStoreCode::Corrupt,
+            MachineCredentialStoreCode::Unsupported,
+        ] {
+            assert!(
+                load_with_backoff(
+                    &backoff,
+                    move || now,
+                    || Err(MachineCredentialError { code })
+                )
+                .is_err()
+            );
+            assert!(backoff.lock().unwrap().until.is_none(), "{code:?}");
+        }
     }
 }

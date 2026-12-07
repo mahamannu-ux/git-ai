@@ -219,11 +219,34 @@ impl EditorCliCommand {
 /// Try to resolve the editor CLI command, first checking PATH, then falling back
 /// to finding the Electron binary and `cli.js` directly in known install locations.
 pub fn resolve_editor_cli(cli_name: &str) -> Option<EditorCliCommand> {
+    if let Some(fake) = test_editor_cli(cli_name) {
+        return fake;
+    }
     if binary_exists(cli_name) {
         return Some(EditorCliCommand::from_path(cli_name));
     }
 
     find_editor_cli_js(cli_name)
+}
+
+/// Debug and test builds only: `GIT_AI_TEST_EDITOR_CLI_DIR` replaces every
+/// editor lookup with `<dir>/<cli_name>`, so installer tests never run the
+/// host's real Cursor or VS Code CLI. Unit tests never see a host editor.
+pub const TEST_EDITOR_CLI_DIR_ENV: &str = "GIT_AI_TEST_EDITOR_CLI_DIR";
+
+fn test_editor_cli(cli_name: &str) -> Option<Option<EditorCliCommand>> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let Some(dir) = std::env::var_os(TEST_EDITOR_CLI_DIR_ENV) else {
+        return cfg!(test).then_some(None);
+    };
+    let candidate = PathBuf::from(dir).join(cli_name);
+    Some(
+        candidate
+            .is_file()
+            .then(|| EditorCliCommand::from_path(&candidate.to_string_lossy())),
+    )
 }
 
 /// Search known installation directories for the Electron binary and cli.js
@@ -712,26 +735,51 @@ pub fn install_vsc_editor_extension(
     cli: &EditorCliCommand,
     id_or_vsix: &str,
 ) -> Result<(), GitAiError> {
+    // A marketplace download can take a while, but never forever.
+    install_vsc_editor_extension_with_timeout(cli, id_or_vsix, Duration::from_secs(120))
+}
+
+fn install_vsc_editor_extension_with_timeout(
+    cli: &EditorCliCommand,
+    id_or_vsix: &str,
+    timeout: Duration,
+) -> Result<(), GitAiError> {
     // NOTE: We try up to 3 times, because the editor CLI can be flaky (throws intermittent JS errors)
+    let deadline = Instant::now() + timeout;
     let mut last_error_message: Option<String> = None;
     for attempt in 1..=3 {
-        let cmd_status = cli
-            .command(&["--install-extension", id_or_vsix, "--force"])
-            .status();
-
-        match cmd_status {
-            Ok(status) => {
-                if status.success() {
-                    return Ok(());
-                }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(GitAiError::Generic(
+                "editor extension install timed out".to_string(),
+            ));
+        }
+        let mut command = cli.command(&["--install-extension", id_or_vsix, "--force"]);
+        command.stdin(Stdio::null());
+        match crate::process_timeout::run_prepared_command_with_timeout(
+            command,
+            remaining,
+            Duration::from_millis(20),
+        ) {
+            Ok(output) if output.timed_out => {
+                return Err(GitAiError::Generic(
+                    "editor extension install timed out".to_string(),
+                ));
+            }
+            Ok(output) if output.wait_error.is_none() && output.status == Some(0) => {
+                return Ok(());
+            }
+            Ok(_) => {
                 last_error_message = Some(format!("{} extension install failed", cli.program));
             }
-            Err(e) => {
-                last_error_message = Some(e.to_string());
+            Err(error) => {
+                last_error_message = Some(error);
             }
         }
         if attempt < 3 {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(
+                Duration::from_millis(300).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
     Err(GitAiError::Generic(last_error_message.unwrap_or_else(
@@ -1316,6 +1364,46 @@ mod tests {
         let cli = EditorCliCommand::from_path(binary.to_str().unwrap());
 
         assert_eq!(get_editor_version(&cli).unwrap(), "1.99.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extension_install_is_bounded_and_uses_the_fake_editor() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let calls = temp.path().join("calls");
+        let editor = temp.path().join("code");
+        fs::write(
+            &editor,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$3\" = --force ] && [ \"$2\" = slow ] && sleep 30\nexit 0\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        let cli = EditorCliCommand::from_path(editor.to_str().unwrap());
+
+        install_vsc_editor_extension_with_timeout(&cli, "fast", Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "--install-extension fast --force\n"
+        );
+
+        let started = Instant::now();
+        let error =
+            install_vsc_editor_extension_with_timeout(&cli, "slow", Duration::from_millis(300))
+                .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn unit_tests_never_resolve_the_host_editor() {
+        if std::env::var_os(TEST_EDITOR_CLI_DIR_ENV).is_none() {
+            assert!(resolve_editor_cli("code").is_none());
+            assert!(resolve_editor_cli("cursor").is_none());
+        }
     }
 
     #[test]

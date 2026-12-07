@@ -164,7 +164,14 @@ pub enum MetricDeliveryRuntimeError {
     IncompleteConfiguration,
     InsecureCredentialFilePermissions,
     InvalidBinding,
-    CredentialNotFound { key_id: String },
+    CredentialNotFound {
+        key_id: String,
+    },
+    /// The credential store refused the read (denied, locked, cancelled): the
+    /// credential may exist, so queued work is kept.
+    CredentialLocked {
+        key_id: String,
+    },
 }
 
 impl std::fmt::Display for MetricDeliveryRuntimeError {
@@ -196,6 +203,12 @@ impl std::fmt::Display for MetricDeliveryRuntimeError {
                 write!(
                     formatter,
                     "machine credential key ID is unavailable: {key_id}"
+                )
+            }
+            Self::CredentialLocked { key_id } => {
+                write!(
+                    formatter,
+                    "machine credential store refused key ID: {key_id}"
                 )
             }
         }
@@ -353,6 +366,17 @@ impl DeliveryPolicyCache {
         self.repositories
             .values()
             .filter_map(|entry| entry.repository_id.clone())
+            .collect()
+    }
+
+    /// Enrolled repositories: normalized repository URL to TrackAI repository ID.
+    pub fn enrolled_repository_ids(&self) -> HashMap<String, String> {
+        self.repositories
+            .values()
+            .filter_map(|entry| {
+                let id = entry.repository_id.clone()?;
+                Some((entry.repository_url.clone(), id))
+            })
             .collect()
     }
 
@@ -611,6 +635,10 @@ impl MetricDeliveryRuntime {
         self.policy.security_activation_bindings()
     }
 
+    pub fn enrolled_repository_ids(&self) -> HashMap<String, String> {
+        self.policy.enrolled_repository_ids()
+    }
+
     pub fn managed_security_modes(&self) -> Vec<(String, crate::fleet::SecurityMode)> {
         let Some(managed) = &self.managed else {
             return Vec::new();
@@ -643,16 +671,27 @@ impl MetricDeliveryRuntime {
     }
 
     fn resolve_credential(&self, key_id: &str) -> Result<String, MetricDeliveryRuntimeError> {
-        match &self.credentials {
-            CredentialResolver::Legacy(keyring) => keyring.resolve(key_id).map(str::to_string),
-            CredentialResolver::Managed(store) => store
-                .load(key_id)
-                .ok()
-                .map(|value| value.expose().to_string()),
-        }
-        .ok_or_else(|| MetricDeliveryRuntimeError::CredentialNotFound {
+        let not_found = || MetricDeliveryRuntimeError::CredentialNotFound {
             key_id: key_id.to_string(),
-        })
+        };
+        match &self.credentials {
+            CredentialResolver::Legacy(keyring) => keyring
+                .resolve(key_id)
+                .map(str::to_string)
+                .ok_or_else(not_found),
+            CredentialResolver::Managed(store) => match store.load(key_id) {
+                Ok(value) => Ok(value.expose().to_string()),
+                Err(error)
+                    if error.code
+                        == crate::auth::machine_credentials::MachineCredentialStoreCode::Locked =>
+                {
+                    Err(MetricDeliveryRuntimeError::CredentialLocked {
+                        key_id: key_id.to_string(),
+                    })
+                }
+                Err(_) => Err(not_found()),
+            },
+        }
     }
 }
 
@@ -1100,6 +1139,57 @@ mod tests {
             retired_runtime.credential_for_binding(&queued_binding),
             Err(MetricDeliveryRuntimeError::CredentialNotFound { .. })
         ));
+    }
+
+    /// A refused store read stays distinguishable from a missing credential,
+    /// so security delivery keeps its rows after a slow Keychain denial.
+    #[test]
+    fn managed_store_refusal_is_reported_as_locked_not_missing() {
+        use crate::auth::machine_credentials::{
+            MachineCredential, MachineCredentialError, MachineCredentialStore,
+            MachineCredentialStoreCode,
+        };
+        struct Refusing(MachineCredentialStoreCode);
+        impl MachineCredentialStore for Refusing {
+            fn store(&self, _: MachineCredential) -> Result<(), MachineCredentialError> {
+                Ok(())
+            }
+            fn load(&self, _: &str) -> Result<MachineCredential, MachineCredentialError> {
+                Err(MachineCredentialError { code: self.0 })
+            }
+            fn delete(&self, _: &str) -> Result<(), MachineCredentialError> {
+                Ok(())
+            }
+            fn status(&self) -> MachineCredentialStoreCode {
+                self.0
+            }
+        }
+        let binding = MetricDeliveryHealthBinding {
+            tenant_id: "11111111-1111-4111-8111-111111111111".into(),
+            api_base_url: "https://api.example.com".into(),
+            credential_key_id: "company-a-key-id".into(),
+        };
+        let resolve = |code| {
+            MetricDeliveryRuntime::new_managed(
+                DeliveryPolicyCache::from_json(policy_json()).unwrap(),
+                Arc::new(Refusing(code)),
+                None,
+            )
+            .credential_for_health_binding(&binding)
+        };
+        assert!(matches!(
+            resolve(MachineCredentialStoreCode::Locked),
+            Err(MetricDeliveryRuntimeError::CredentialLocked { .. })
+        ));
+        for code in [
+            MachineCredentialStoreCode::Missing,
+            MachineCredentialStoreCode::Corrupt,
+        ] {
+            assert!(matches!(
+                resolve(code),
+                Err(MetricDeliveryRuntimeError::CredentialNotFound { .. })
+            ));
+        }
     }
 
     #[cfg(unix)]

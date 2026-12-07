@@ -64,7 +64,22 @@ login start for an already-installed client.
 
 ### macOS
 
-Run as the console user:
+The TrackAI Endpoint package (`packaging/macos/build-pkg.sh`) registers login
+start itself, for the **console user only**: postinstall copies this script to
+`/Library/Application Support/TrackAI/Endpoint/bin/install-login-start.sh` and
+runs `install --no-start` as that user, so the agent loads at their next login
+(E20-06). Other accounts on the same Mac need MDM to run the script for each of
+them after login, for example as a Jamf login policy or a per-user script:
+
+```sh
+su - "$USER_NAME" -c \
+  '"/Library/Application Support/TrackAI/Endpoint/bin/install-login-start.sh" install --no-start'
+```
+
+`cleanup-endpoint.sh` removes the registration, using that package copy when it
+runs without a sibling script.
+
+Without the package, run as the console user:
 
 ```sh
 su - "$(/usr/bin/stat -f%Su /dev/console)" -c \

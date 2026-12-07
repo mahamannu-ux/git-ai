@@ -16,6 +16,22 @@ use std::path::{Path, PathBuf};
 const MAX_ATTEMPTS: u32 = 6;
 /// How long a tool call or a permission request waits for its answer.
 const TOOL_CALL_DAYS: i64 = 7;
+/// How many working-tree folders are remembered for enrolled-repository matching.
+const MAX_REPOSITORY_FOLDERS: i64 = 512;
+const REPOSITORY_FOLDERS_DDL: &str = "CREATE TABLE IF NOT EXISTS security_repository_folders (
+    folder TEXT PRIMARY KEY, repository_url TEXT NOT NULL, seen_at_ms INTEGER NOT NULL)";
+/// The checkpoint-side write is best effort: it never waits long on the shipper.
+const REPOSITORY_FOLDER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+/// Failure codes that mean the server could not be reached or asked us to come
+/// back later. Rows parked on these get one more retry cycle once a later
+/// delivery succeeds; every other code is final when its attempts run out.
+const UNREACHABLE_CODES: [&str; 3] = [
+    "transport",
+    "server_unavailable",
+    "SECURITY_V2_RATE_LIMITED",
+];
+const NUMBAT_KINDS_SQL: &str =
+    "kind IN ('finding','enforcement','indicator','permission_event','scan_summary')";
 const PROCESSING_LOCK_TIMEOUT_SECS: u64 = 10 * 60;
 pub(crate) const FIRST_RETRY_DELAY_SECS: u64 = 60;
 
@@ -68,6 +84,15 @@ pub struct SecurityHealthEvidence {
     pub last_refusal_at: Option<i64>,
     pub last_refusal_code: Option<String>,
     pub oldest_numbat_queued_at: Option<i64>,
+    /// Last time delivery of a Numbat row failed without a server verdict
+    /// (unreachable, rate limited, unreadable response, credential locked).
+    pub last_failure_at: Option<i64>,
+    /// Numbat rows with at least one failed delivery attempt still queued,
+    /// including parked rows.
+    pub undelivered_numbat_rows: u64,
+    /// Numbat rows whose attempts are exhausted; they wait for a revival
+    /// cycle or stay as a reported backlog.
+    pub parked_numbat_rows: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -129,6 +154,21 @@ impl SecurityRecordQueue {
             );
             "#,
         )?;
+        connection.execute_batch(REPOSITORY_FOLDERS_DDL)?;
+        if add_column_if_missing(
+            &connection,
+            "security_record_queue",
+            "revived",
+            "INTEGER NOT NULL DEFAULT 0",
+        )? {
+            settle_legacy_parked_rows(&connection)?;
+        }
+        add_column_if_missing(
+            &connection,
+            "security_health_metadata",
+            "last_failure_at",
+            "INTEGER",
+        )?;
         let legacy_exists = connection
             .query_row(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='security_finding_queue'",
@@ -162,12 +202,12 @@ impl SecurityRecordQueue {
         self.legacy_rows_dropped
     }
 
-    pub fn health_evidence(&self) -> Result<SecurityHealthEvidence, GitAiError> {
+    pub fn health_evidence(&self, now: u64) -> Result<SecurityHealthEvidence, GitAiError> {
         let mut evidence = self
             .connection
             .query_row(
                 "SELECT last_valid_record_at,last_rejected_record_at,last_acked_at,
-                    last_refusal_at,last_refusal_code
+                    last_refusal_at,last_refusal_code,last_failure_at
                FROM security_health_metadata WHERE singleton=1",
                 [],
                 |row| {
@@ -177,18 +217,33 @@ impl SecurityRecordQueue {
                         last_acked_at: row.get(2)?,
                         last_refusal_at: row.get(3)?,
                         last_refusal_code: row.get(4)?,
-                        oldest_numbat_queued_at: None,
+                        last_failure_at: row.get(5)?,
+                        ..Default::default()
                     })
                 },
             )
             .optional()?
             .unwrap_or_default();
-        evidence.oldest_numbat_queued_at = self.connection.query_row(
-            "SELECT MIN(queued_at) FROM security_record_queue
-             WHERE kind IN ('finding','enforcement','indicator','permission_event','scan_summary')",
-            [],
-            |row| row.get(0),
+        // Undelivered: tried and failed at least once, or waiting over 24 h.
+        let (oldest, undelivered, parked) = self.connection.query_row(
+            &format!(
+                "SELECT MIN(queued_at),
+                        COALESCE(SUM(attempts>0 OR queued_at<?2-86400),0),
+                        COALESCE(SUM(attempts>=?1),0)
+                   FROM security_record_queue WHERE {NUMBAT_KINDS_SQL}"
+            ),
+            params![i64::from(MAX_ATTEMPTS), sql_i64(now, "timestamp")?],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )?;
+        evidence.oldest_numbat_queued_at = oldest;
+        evidence.undelivered_numbat_rows = undelivered.max(0) as u64;
+        evidence.parked_numbat_rows = parked.max(0) as u64;
         Ok(evidence)
     }
 
@@ -199,6 +254,51 @@ impl SecurityRecordQueue {
                last_refusal_at=NULL,last_refusal_code=NULL",
             params![sql_i64(now, "timestamp")?],
         )?;
+        Ok(())
+    }
+
+    /// Delivery failed without a server verdict. Feeds `forwarder_ack=failed`
+    /// until a later acknowledgement.
+    pub fn record_delivery_failure(&self, now: u64) -> Result<(), GitAiError> {
+        self.connection.execute(
+            "INSERT INTO security_health_metadata(singleton,last_failure_at) VALUES(1,?1)
+             ON CONFLICT(singleton) DO UPDATE SET last_failure_at=excluded.last_failure_at",
+            params![sql_i64(now, "timestamp")?],
+        )?;
+        Ok(())
+    }
+
+    /// The server was reached and answered a batch: give rows parked on an
+    /// unreachable server one more full retry cycle. A row is revived at most
+    /// once, and keeps its original queue position (`next_retry_at` returns to
+    /// `queued_at`). Returns the number of revived rows.
+    pub fn revive_unreachable_parked(&self) -> Result<usize, GitAiError> {
+        let revived = self.connection.execute(
+            "UPDATE security_record_queue
+                SET attempts=0,next_retry_at=queued_at,revived=1
+              WHERE attempts>=?1 AND revived=0 AND last_error_code IN (?2,?3,?4)",
+            params![
+                i64::from(MAX_ATTEMPTS),
+                UNREACHABLE_CODES[0],
+                UNREACHABLE_CODES[1],
+                UNREACHABLE_CODES[2]
+            ],
+        )?;
+        Ok(revived)
+    }
+
+    /// Return dequeued rows to the queue untouched: no attempt is counted and
+    /// their position is kept. Used when delivery cannot start at all (no
+    /// usable credential), which says nothing about the records themselves.
+    pub fn release(&mut self, ids: &[i64]) -> Result<(), GitAiError> {
+        let tx = self.connection.transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE security_record_queue SET processing_started_at=NULL WHERE id=?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -329,6 +429,53 @@ impl SecurityRecordQueue {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Remembers that `folder` is a working tree of `repository_url` (normalized).
+    /// Local only: the folder is never uploaded or logged. Keeps the
+    /// `MAX_REPOSITORY_FOLDERS` most recently seen folders.
+    pub fn note_repository_folder(
+        &mut self,
+        folder: &str,
+        repository_url: &str,
+        seen_at: DateTime<Utc>,
+    ) -> Result<(), GitAiError> {
+        upsert_repository_folder(&mut self.connection, folder, repository_url, seen_at)
+    }
+
+    /// `note_repository_folder` for the daemon's checkpoint and commit
+    /// processing: opens only this table, with a short busy timeout, instead of
+    /// the whole queue and its migrations.
+    pub fn note_repository_folder_at(
+        internal_dir: &Path,
+        folder: &str,
+        repository_url: &str,
+        seen_at: DateTime<Utc>,
+    ) -> Result<(), GitAiError> {
+        std::fs::create_dir_all(internal_dir)?;
+        let mut connection =
+            crate::sqlite::open_with_memory_limits(internal_dir.join("security-findings.db"))?;
+        connection.busy_timeout(REPOSITORY_FOLDER_BUSY_TIMEOUT)?;
+        connection.execute_batch(REPOSITORY_FOLDERS_DDL)?;
+        upsert_repository_folder(&mut connection, folder, repository_url, seen_at)
+    }
+
+    /// Drops a remembered folder that is no longer that repository's checkout.
+    pub fn forget_repository_folder(&self, folder: &str) -> Result<(), GitAiError> {
+        self.connection.execute(
+            "DELETE FROM security_repository_folders WHERE folder=?1",
+            params![folder],
+        )?;
+        Ok(())
+    }
+
+    /// Every remembered (folder, normalized repository URL).
+    pub fn repository_folders(&self) -> Result<Vec<(String, String)>, GitAiError> {
+        Ok(self
+            .connection
+            .prepare("SELECT folder, repository_url FROM security_repository_folders")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Keeps the first time each call was seen, for `TOOL_CALL_DAYS`.
@@ -579,21 +726,35 @@ impl SecurityRecordQueue {
         Ok(())
     }
 
+    /// Count one failed attempt and schedule the next. When the attempts run
+    /// out, a row that failed on an unreachable server parks (it may be
+    /// revived once); any other row reaches its final state: it is deleted and
+    /// counted as `exhausted:<code>`, and a Numbat row records a refusal.
+    /// Returns the number of rows finalized.
     pub fn mark_retry(
         &mut self,
         ids: &[i64],
         code: &str,
         failed_at: u64,
         retry_after: Option<u64>,
-    ) -> Result<(), GitAiError> {
+    ) -> Result<usize, GitAiError> {
+        let final_when_exhausted = !UNREACHABLE_CODES.contains(&code);
         let failed_at = sql_i64(failed_at, "timestamp")?;
         let tx = self.connection.transaction()?;
+        let mut finalized = 0_usize;
+        let mut finalized_numbat = false;
         for id in ids {
-            let attempts: i64 = tx.query_row(
-                "SELECT attempts FROM security_record_queue WHERE id=?1",
+            let (attempts, kind): (i64, String) = tx.query_row(
+                "SELECT attempts,kind FROM security_record_queue WHERE id=?1",
                 params![id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
+            if final_when_exhausted && attempts + 1 >= i64::from(MAX_ATTEMPTS) {
+                tx.execute("DELETE FROM security_record_queue WHERE id=?1", params![id])?;
+                finalized += 1;
+                finalized_numbat |= is_numbat_kind(&kind);
+                continue;
+            }
             let delay = retry_after.unwrap_or_else(|| {
                 FIRST_RETRY_DELAY_SECS.saturating_mul(1_u64 << attempts.clamp(0, 5) as u32)
             });
@@ -603,8 +764,26 @@ impl SecurityRecordQueue {
                 params![failed_at.saturating_add(delay as i64), code, id],
             )?;
         }
+        if finalized > 0 {
+            tx.execute(
+                "INSERT INTO security_shipper_counters(name,value) VALUES(?1,?2)
+                 ON CONFLICT(name) DO UPDATE SET value=value+excluded.value",
+                params![
+                    format!("exhausted:{code}"),
+                    sql_i64(finalized as u64, "counter")?
+                ],
+            )?;
+        }
+        if finalized_numbat {
+            tx.execute(
+                "INSERT INTO security_health_metadata(singleton,last_refusal_at,last_refusal_code) VALUES(1,?1,?2)
+                 ON CONFLICT(singleton) DO UPDATE SET
+                   last_refusal_at=excluded.last_refusal_at,last_refusal_code=excluded.last_refusal_code",
+                params![failed_at, format!("exhausted:{code}")],
+            )?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(finalized)
     }
 
     pub fn replace_projection(
@@ -684,6 +863,98 @@ fn add_counters(
     Ok(())
 }
 
+pub(crate) fn is_numbat_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "finding" | "enforcement" | "indicator" | "permission_event" | "scan_summary"
+    )
+}
+
+/// Adds a column to a queue opened by an older build. Returns true only for
+/// the process that added it. The daemon and `git-ai fleet` may open the same
+/// file at once, so losing that race is not an error.
+fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<bool, GitAiError> {
+    let exists = || -> Result<bool, GitAiError> {
+        Ok(connection
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == column))
+    };
+    if exists()? {
+        return Ok(false);
+    }
+    match connection.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+    )) {
+        Ok(()) => Ok(true),
+        Err(_) if exists()? => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Rows parked by builds before this one never reached a final state. Older
+/// builds labelled server errors `SECURITY_V2_LEASE_REQUIRED`, so those rows
+/// cannot be told apart from real lease refusals: they get the one revival
+/// cycle (as `server_unavailable`), after which the current rules decide.
+/// Rows parked on an unreadable answer are final now, counted like any other.
+fn settle_legacy_parked_rows(connection: &Connection) -> Result<(), GitAiError> {
+    let parked = i64::from(MAX_ATTEMPTS);
+    connection.execute(
+        "UPDATE security_record_queue SET last_error_code='server_unavailable'
+          WHERE attempts>=?1 AND last_error_code='SECURITY_V2_LEASE_REQUIRED'",
+        params![parked],
+    )?;
+    let finalized = connection.execute(
+        "DELETE FROM security_record_queue
+          WHERE attempts>=?1 AND (last_error_code IS NULL OR last_error_code NOT IN (?2,?3,?4))",
+        params![
+            parked,
+            UNREACHABLE_CODES[0],
+            UNREACHABLE_CODES[1],
+            UNREACHABLE_CODES[2]
+        ],
+    )?;
+    if finalized > 0 {
+        connection.execute(
+            "INSERT INTO security_shipper_counters(name,value) VALUES('exhausted:legacy_parked',?1)
+             ON CONFLICT(name) DO UPDATE SET value=value+excluded.value",
+            params![sql_i64(finalized as u64, "counter")?],
+        )?;
+    }
+    Ok(())
+}
+
+fn upsert_repository_folder(
+    connection: &mut Connection,
+    folder: &str,
+    repository_url: &str,
+    seen_at: DateTime<Utc>,
+) -> Result<(), GitAiError> {
+    let tx = connection.transaction()?;
+    tx.execute(
+        "INSERT INTO security_repository_folders(folder,repository_url,seen_at_ms)
+         VALUES(?1,?2,?3)
+         ON CONFLICT(folder) DO UPDATE SET
+            repository_url=excluded.repository_url, seen_at_ms=excluded.seen_at_ms",
+        params![folder, repository_url, seen_at.timestamp_millis()],
+    )?;
+    tx.execute(
+        "DELETE FROM security_repository_folders WHERE folder NOT IN (
+            SELECT folder FROM security_repository_folders
+            ORDER BY seen_at_ms DESC, folder LIMIT ?1)",
+        params![MAX_REPOSITORY_FOLDERS],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn validate_binding(binding: &MetricDeliveryHealthBinding) -> Result<(), GitAiError> {
     if binding.tenant_id.trim().is_empty()
         || binding.api_base_url.trim().is_empty()
@@ -738,6 +1009,41 @@ mod tests {
             lease_id: "lease".into(),
             json: json!({"kind":"finding","record_id":format!("sha256:{}", "a".repeat(64))}),
         }
+    }
+
+    #[test]
+    fn repository_folders_are_updated_in_place_and_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut queue = SecurityRecordQueue::open_at_path(&temp.path().join("queue.db")).unwrap();
+        let at = |ms| DateTime::<Utc>::from_timestamp_millis(ms).unwrap();
+        queue
+            .note_repository_folder("/work/a", "https://github.com/acme/old", at(1))
+            .unwrap();
+        queue
+            .note_repository_folder("/work/a", "https://github.com/acme/new", at(2))
+            .unwrap();
+        assert_eq!(
+            queue.repository_folders().unwrap(),
+            vec![(
+                "/work/a".to_string(),
+                "https://github.com/acme/new".to_string()
+            )]
+        );
+        for n in 0..MAX_REPOSITORY_FOLDERS + 5 {
+            queue
+                .note_repository_folder(
+                    &format!("/work/{n}"),
+                    "https://github.com/acme/x",
+                    at(10 + n),
+                )
+                .unwrap();
+        }
+        let folders = queue.repository_folders().unwrap();
+        assert_eq!(folders.len() as i64, MAX_REPOSITORY_FOLDERS);
+        assert!(
+            !folders.iter().any(|(folder, _)| folder == "/work/a"),
+            "the least recently seen folder is dropped first"
+        );
     }
 
     #[test]
@@ -893,7 +1199,7 @@ mod tests {
             .unwrap();
         drop(queue);
         let queue = SecurityRecordQueue::open_at_path(&path).unwrap();
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(200).unwrap();
         assert_eq!(evidence.last_valid_record_at, Some(99));
         assert_eq!(evidence.last_rejected_record_at, Some(100));
         assert_eq!(
@@ -901,8 +1207,53 @@ mod tests {
             Some("SECURITY_V2_RECORD_CONFLICT")
         );
         queue.record_upload_ack(102).unwrap();
-        let evidence = queue.health_evidence().unwrap();
+        let evidence = queue.health_evidence(200).unwrap();
         assert_eq!(evidence.last_acked_at, Some(102));
         assert_eq!(evidence.last_refusal_code, None);
+    }
+
+    #[test]
+    fn existing_queue_gains_revival_and_failure_columns_without_losing_rows() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("queue.db");
+        let connection = crate::sqlite::open_with_memory_limits(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE security_record_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+                    record_id TEXT NOT NULL UNIQUE, projection_json TEXT NOT NULL,
+                    lease_id TEXT NOT NULL, queued_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL,
+                    processing_started_at INTEGER, last_error_code TEXT,
+                    delivery_tenant_id TEXT NOT NULL, delivery_api_base_url TEXT NOT NULL,
+                    delivery_credential_key_id TEXT NOT NULL);
+                 CREATE TABLE security_health_metadata (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    last_valid_record_at INTEGER, last_rejected_record_at INTEGER,
+                    last_acked_at INTEGER, last_refusal_at INTEGER, last_refusal_code TEXT);
+                 INSERT INTO security_record_queue VALUES
+                    (1,'finding','r1','{}','lease',5,6,9999,NULL,'transport','t','https://x','k'),
+                    (2,'finding','r2','{}','lease',5,6,9999,NULL,'SECURITY_V2_LEASE_REQUIRED','t','https://x','k'),
+                    (3,'finding','r3','{}','lease',5,6,9999,NULL,'invalid_response','t','https://x','k');",
+            )
+            .unwrap();
+        drop(connection);
+        let queue = SecurityRecordQueue::open_at_path(&path).unwrap();
+        // The ambiguous legacy label is revivable once; the unreadable-answer
+        // row is final and counted.
+        assert_eq!(queue.health_evidence(200).unwrap().parked_numbat_rows, 2);
+        assert_eq!(queue.counter("exhausted:legacy_parked"), 1);
+        assert_eq!(queue.revive_unreachable_parked().unwrap(), 2);
+        queue.record_delivery_failure(7).unwrap();
+        assert_eq!(queue.health_evidence(200).unwrap().last_failure_at, Some(7));
+        drop(queue);
+        // Reopening is idempotent.
+        assert_eq!(
+            SecurityRecordQueue::open_at_path(&path)
+                .unwrap()
+                .revive_unreachable_parked()
+                .unwrap(),
+            0
+        );
     }
 }

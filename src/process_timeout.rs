@@ -102,7 +102,16 @@ pub(crate) fn run_prepared_command_with_timeout(
     timeout: Duration,
     poll_interval: Duration,
 ) -> Result<TimedCommandOutput, String> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // No timed command reads input; a child in its own process group must never
+    // read the terminal either (it would stop on SIGTTIN until the timeout).
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Lead a new process group so a timeout also stops the descendants a
+    // shell wrapper starts without `exec` (an editor CLI's Electron child).
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to execute: {}", e))?;
@@ -138,7 +147,7 @@ pub(crate) fn run_prepared_command_with_timeout(
                 return Ok(output.finish(status.code(), false, None));
             }
             Ok(None) if start.elapsed() >= timeout => {
-                let kill_result = child.kill();
+                let kill_result = kill_process_tree(&mut child);
                 match &kill_result {
                     Ok(()) => output
                         .diagnostics
@@ -185,7 +194,7 @@ pub(crate) fn run_prepared_command_with_timeout(
                 std::thread::sleep(poll_interval);
             }
             Err(e) => {
-                let _ = child.kill();
+                let _ = kill_process_tree(&mut child);
                 let _ = child.wait();
                 collect_output_until(
                     &rx,
@@ -197,6 +206,21 @@ pub(crate) fn run_prepared_command_with_timeout(
             }
         }
     }
+}
+
+/// Kill the child's whole process group (Unix) or the child itself (Windows).
+fn kill_process_tree(child: &mut std::process::Child) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let group = libc::pid_t::try_from(child.id())
+            .map_err(|_| std::io::Error::other("child pid out of range"))?;
+        // SAFETY: kill(2) with a negative pid only signals the group this
+        // child leads (process_group(0) above); it touches no memory.
+        if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
+            return Ok(());
+        }
+    }
+    child.kill()
 }
 
 fn spawn_output_reader<R>(mut reader: R, tx: Sender<OutputEvent>, stdout: bool)
@@ -298,5 +322,51 @@ mod tests {
         let output = state.finish(Some(0), false, None);
         assert_eq!(output.stdout, "partial");
         assert!(!output.output_complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_stops_a_wrapper_child_that_was_not_execed() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let pid_file = temp.path().join("electron.pid");
+        let wrapper = temp.path().join("cursor");
+        // Like an editor's shell wrapper: it starts the real app in the
+        // background, without exec, and both keep stdout open.
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let started = Instant::now();
+        let output = run_prepared_command_with_timeout(
+            Command::new(&wrapper),
+            Duration::from_secs(3),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        assert!(output.timed_out, "{output:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap_or_else(|e| panic!("{e}: {output:?}"))
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // SAFETY: signal 0 only probes whether the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "the background child must not survive the timeout"
+        );
+        assert!(output.output_complete, "no descendant keeps the pipes open");
     }
 }

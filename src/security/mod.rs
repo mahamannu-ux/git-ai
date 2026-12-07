@@ -12,6 +12,7 @@ pub mod lease_state;
 pub mod person_decisions;
 pub mod policy_apply;
 pub mod records;
+pub mod repository_folders;
 pub mod shipper;
 pub mod tail;
 

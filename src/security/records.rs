@@ -637,6 +637,64 @@ mod tests {
         }
     }
 
+    /// W62: the finding's path hash is matched locally; only the repository ID
+    /// (or `not_enrolled`) leaves the machine, never the hash or a path.
+    #[test]
+    fn finding_in_an_enrolled_folder_names_its_repository_and_others_stay_not_enrolled() {
+        let folder = "/Users/dev/work/enrolled";
+        let repositories = crate::security::repository_folders::enrolled_path_hashes(
+            &[(folder.into(), "https://github.com/acme/enrolled".into())],
+            &HashMap::from([(
+                "https://github.com/acme/enrolled".to_string(),
+                "33333333-3333-4333-8333-333333333333".to_string(),
+            )]),
+        );
+        let project = |hash: Option<String>| {
+            let mut raw = json!({
+                "schema_version":"0.5.0", "record_type":"finding", "finding_id":"f-w62",
+                "rule_id":"rule", "rule_version":"1", "severity":"low", "title":"title",
+                "source_agent":"codex", "source_type":"hook", "confidence":"high",
+                "detected_at":"2026-10-17T10:00:00Z"
+            });
+            if let Some(hash) = hash {
+                raw["project_path_hash"] = json!(hash);
+            }
+            project_numbat_record(
+                raw.to_string().as_bytes(),
+                &lease(SecurityDataSettings::ALL_OFF),
+                &repositories,
+                &mut PermissionJoinTracker::default(),
+                false,
+            )
+            .unwrap()
+            .json
+        };
+        let hash = |path: &str| Some(hash_project_path(path));
+        let enrolled = project(hash(folder));
+        assert_eq!(
+            enrolled["repository"],
+            json!({"kind":"enrolled","id":"33333333-3333-4333-8333-333333333333"})
+        );
+        // A subfolder, another repository and a missing hash are not enrolled.
+        // The record ID is itself a sha256 value, so check for the path hash.
+        let leaks = |json: &Value, hash: Option<&String>| {
+            let text = json.to_string();
+            text.contains("project_path_hash")
+                || text.contains("/Users/")
+                || hash.is_some_and(|hash| text.contains(hash.as_str()))
+        };
+        for other in [
+            hash("/Users/dev/work/enrolled/sub"),
+            hash("/Users/dev/work/other"),
+            None,
+        ] {
+            let json = project(other.clone());
+            assert_eq!(json["repository"], json!({"kind":"not_enrolled"}));
+            assert!(!leaks(&json, other.as_ref()), "{json}");
+        }
+        assert!(!leaks(&enrolled, hash(folder).as_ref()), "{enrolled}");
+    }
+
     #[test]
     fn finding_projection_tests_each_data_setting_independently() {
         let raw = json!({
@@ -694,6 +752,40 @@ mod tests {
             hash_project_path(r"C:\repo\a"),
             hash_project_path("C:/repo/a")
         );
+    }
+
+    /// Expected values printed by numbat `20a5a52`'s own `HashPath` code
+    /// (W62 relies on an exact match, including Go `path.Clean` edge cases).
+    #[test]
+    fn repository_hash_equals_numbats_own_output() {
+        let repo = "sha256:1e085bfea3e9317ff365368f83e12637f731b1354db8e4aaebae6594167908e7";
+        let root = "sha256:8a5edab282632443219e051e4ade2d1d5bbc671c781051bf1437897cbdfea0f1";
+        for (path, expected) in [
+            ("/Users/dev/work/repo", repo),
+            ("/Users/dev/work/repo/", repo),
+            (" /Users/dev//work/./repo/sub/.. ", repo),
+            (
+                r"C:\Users\dev\repo",
+                "sha256:ccceede5292e999c19f65be26fdf2849b65912eca4827cbaffc3867aaa8db32b",
+            ),
+            (
+                "/../a",
+                "sha256:6a50dc8584134c7de537c0052ff6d236bf874355e050c90523e0c5ff2a543a28",
+            ),
+            (
+                "a/../../b",
+                "sha256:95cd90691029e024c503c2e3ab5ff7a0942db2acc0d158eefb2ffdc75fd45604",
+            ),
+            ("/", root),
+            ("/a/b/../../..", root),
+            (
+                "relative/x/",
+                "sha256:a50eb0de0ae3edcf4ae9c5ee14f59e5e6a4c62855c652d3d0d24360b62fe6d35",
+            ),
+            ("  ", ""),
+        ] {
+            assert_eq!(hash_project_path(path), expected, "{path:?}");
+        }
     }
 
     #[test]

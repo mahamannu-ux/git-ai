@@ -619,6 +619,11 @@ impl PolicyApplier<'_> {
         if enrolled_machine.is_some_and(|machine_id| lease.machine_id != *machine_id) {
             return self.refuse(&lease, RefusalCode::MachineMismatch, now);
         }
+        // A replayed older lease never changes state or the applied rules, even
+        // after a reset cleared the accepted history.
+        if newest_accepted_issued_at(&before, now).is_some_and(|newest| lease.issued_at < newest) {
+            return Ok(RefreshOutcome::NoChange);
+        }
         // Tolerate a small server-ahead clock skew when accepting a fresh lease.
         // Historical record admission still uses issued_at <= activity time.
         if !(lease.issued_at <= now + LEASE_CLOCK_SKEW && now < lease.expires_at) {
@@ -660,15 +665,10 @@ impl PolicyApplier<'_> {
             .accepted_leases
             .iter()
             .max_by_key(|entry| entry.issued_at)
+            && newest.signed_bytes == response.body
+            && (lease.mode == LeaseMode::Off || before.applied_digest.is_some())
         {
-            if newest.signed_bytes == response.body
-                && (lease.mode == LeaseMode::Off || before.applied_digest.is_some())
-            {
-                return Ok(RefreshOutcome::NoChange);
-            }
-            if lease.issued_at < newest.issued_at {
-                return Ok(RefreshOutcome::NoChange);
-            }
+            return Ok(RefreshOutcome::NoChange);
         }
         if lease.mode == LeaseMode::Off {
             return self.accept(lease, response.body, None, verdict, None, now);
@@ -815,27 +815,28 @@ impl PolicyApplier<'_> {
         {
             return RulesCheck::Failed;
         }
-        // Validate the cached bytes against the signed bundle before checking
-        // the same folders that current will target.
-        if self.stage_bundle(&bundle, &lease.bundle_digest).is_err() {
+        // Validate the cached bytes against the signed bundle (rebuilding a
+        // corrupt folder from it) before checking the folders current targets.
+        let Ok(staged) = self.stage_bundle(&bundle, &lease.bundle_digest) else {
             return RulesCheck::Failed;
+        };
+        let result = self.checker.check(&staged.agent_dirs);
+        if result != RulesCheck::Passed {
+            staged.remove_temporary();
+            return result;
         }
-        let agent_dirs = bundle
-            .agents
-            .keys()
-            .map(|agent| version_dir.join(agent))
-            .collect::<Vec<_>>();
-        let result = self.checker.check(&agent_dirs);
-        if result == RulesCheck::Passed
-            && fs::read_link(self.state_dir.join("rules/current"))
-                .ok()
-                .as_deref()
-                != version_dir.file_name().map(Path::new)
+        let Ok(version_dir) = staged.publish() else {
+            return RulesCheck::Failed;
+        };
+        if fs::read_link(self.state_dir.join("rules/current"))
+            .ok()
+            .as_deref()
+            != version_dir.file_name().map(Path::new)
             && self.switch_current(&version_dir).is_err()
         {
             return RulesCheck::Failed;
         }
-        result
+        RulesCheck::Passed
     }
 
     fn revalidate_cached(&self, now: DateTime<Utc>) -> Result<bool, GitAiError> {
@@ -982,6 +983,7 @@ impl PolicyApplier<'_> {
         self.state.replace(
             DurableSecurityState {
                 acknowledgements: state.acknowledgements.clone(),
+                newest_lease_issued_at: state.newest_lease_issued_at,
                 last_trusted: state.last_trusted.clone(),
                 trusted_time_floor: state.trusted_time_floor.clone(),
                 ..Default::default()
@@ -1021,10 +1023,13 @@ impl PolicyApplier<'_> {
                 expected_files.insert(PathBuf::from(agent).join(&file.path), bytes);
             }
         }
-        if final_dir.exists() {
-            if !directory_matches(&final_dir, &expected_files)? {
-                return Err(invalid_bundle());
-            }
+        // A cached folder that no longer matches the signed bundle (a corrupt or
+        // edited rule file) is rebuilt from the verified bytes and replaced on
+        // publish, so recovery never needs the server or a manual restore.
+        let cached_matches = fs::symlink_metadata(&final_dir)
+            .is_ok_and(|metadata| metadata.file_type().is_dir())
+            && directory_matches(&final_dir, &expected_files).unwrap_or(false);
+        if cached_matches {
             for agent in bundle.agents.keys() {
                 agent_dirs.push(final_dir.join(agent));
             }
@@ -1126,6 +1131,11 @@ impl PolicyApplier<'_> {
         state
             .enrolled_machine_id
             .get_or_insert_with(|| lease.machine_id.clone());
+        state.newest_lease_issued_at = Some(
+            state
+                .newest_lease_issued_at
+                .map_or(lease.issued_at, |newest| newest.max(lease.issued_at)),
+        );
         state.accepted_leases.push(AcceptedLease {
             lease_id: lease.lease_id.clone(),
             bundle_digest: lease.bundle_digest.clone(),
@@ -1292,11 +1302,31 @@ impl StagedRules {
 
     fn publish(self) -> Result<PathBuf, GitAiError> {
         if self.temporary {
-            if self.final_dir.exists() {
-                self.remove_temporary();
-                return Err(invalid_bundle());
+            if fs::symlink_metadata(&self.final_dir).is_ok() {
+                // Only a folder that failed directory_matches reaches here.
+                let replaced = self.version_dir.with_file_name(format!(
+                    ".replaced-{}",
+                    self.version_dir
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| name.strip_prefix(".staging-"))
+                        .ok_or_else(invalid_bundle)?
+                ));
+                // Two renames: `current` names this folder, so it is missing only
+                // between them. A failure puts the old folder back.
+                if let Err(error) = fs::rename(&self.final_dir, &replaced) {
+                    self.remove_temporary();
+                    return Err(error.into());
+                }
+                if let Err(error) = fs::rename(&self.version_dir, &self.final_dir) {
+                    let _ = fs::rename(&replaced, &self.final_dir);
+                    self.remove_temporary();
+                    return Err(error.into());
+                }
+                let _ = fs::remove_dir_all(&replaced).or_else(|_| fs::remove_file(&replaced));
+            } else {
+                fs::rename(&self.version_dir, &self.final_dir)?;
             }
-            fs::rename(&self.version_dir, &self.final_dir)?;
             if let Some(parent) = self.final_dir.parent()
                 && let Ok(directory) = fs::File::open(parent)
             {
@@ -1365,6 +1395,25 @@ fn advance_trust(state: &mut DurableSecurityState, verdict: TrustVerdict) {
     {
         state.trusted_time_floor = Some(time);
     }
+}
+
+/// The newest lease `issued_at` ever accepted: the persisted mark (which survives a
+/// state reset) or the accepted history (state written before the mark existed).
+/// A mark beyond the accepted-lease clock skew is corrupt and ignored, so a bad
+/// value can never block every future lease.
+fn newest_accepted_issued_at(
+    state: &DurableSecurityState,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let mark = state
+        .newest_lease_issued_at
+        .filter(|mark| *mark <= now + LEASE_CLOCK_SKEW);
+    let history = state
+        .accepted_leases
+        .iter()
+        .map(|lease| lease.issued_at)
+        .max();
+    mark.max(history)
 }
 
 fn acknowledgement(lease_id: &str, digest: &str, refusal: Option<RefusalCode>) -> Value {
@@ -2001,7 +2050,8 @@ mod tests {
             expected
         );
 
-        // A cached folder with changed bytes must be replaced from the bundle.
+        // A cached folder with changed bytes is rebuilt from the verified
+        // bundle bytes in place: no refetch and no new acknowledgement.
         let rule_path = temp
             .path()
             .join("rules")
@@ -2010,10 +2060,7 @@ mod tests {
         let original_rule = fs::read(&rule_path).unwrap();
         fs::write(&rule_path, b"corrupted rule").unwrap();
         ensure_placeholder_current(temp.path()).unwrap();
-        assert!(matches!(
-            first.refresh(now).unwrap(),
-            RefreshOutcome::Applied { epoch: Some(1), .. }
-        ));
+        assert_eq!(first.refresh(now).unwrap(), RefreshOutcome::NoChange);
         assert_eq!(fs::read(&rule_path).unwrap(), original_rule);
         assert_eq!(
             fs::read_link(temp.path().join("rules/current")).unwrap(),
@@ -2558,5 +2605,239 @@ mod tests {
         assert_eq!(restored.snapshot().applied_digest, None);
         assert!(restored.snapshot().accepted_leases.is_empty());
         assert!(http.posts.lock().unwrap().is_empty());
+    }
+
+    fn applier<'a>(
+        dir: &Path,
+        state: &'a LeaseStateStore,
+        http: &'a FakeHttp,
+        verifier: &'a FakeVerifier,
+        checker: &'a FakeChecker,
+    ) -> PolicyApplier<'a> {
+        PolicyApplier {
+            state_dir: dir.into(),
+            identity: PolicyIdentity {
+                tenant_id: "tenant-a".into(),
+                machine_id: Some("machine-a".into()),
+            },
+            state,
+            http,
+            verifier,
+            checker,
+            lease_hint: None,
+        }
+    }
+
+    fn serving(lease: &[u8], bundle: Option<&[u8]>) -> FakeHttp {
+        FakeHttp {
+            lease: HttpResponse {
+                status: 200,
+                body: lease.to_vec(),
+            },
+            bundle: bundle.map(|body| HttpResponse {
+                status: 200,
+                body: body.to_vec(),
+            }),
+            posts: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn relabeled(lease: &[u8], id: &str, issued: DateTime<Utc>) -> Vec<u8> {
+        let signed: DsseEnvelope = serde_json::from_slice(lease).unwrap();
+        let payload = decode_base64_strict(&signed.payload, MAX_SIGNED_BYTES).unwrap();
+        let mut payload: Value = serde_json::from_slice(&payload).unwrap();
+        payload["lease_id"] = json!(id);
+        payload["issued_at"] = json!(issued.to_rfc3339());
+        envelope(&serde_json::to_vec(&payload).unwrap(), LEASE_PAYLOAD_TYPE)
+    }
+
+    fn current_link(dir: &Path) -> PathBuf {
+        fs::read_link(dir.join("rules/current")).unwrap()
+    }
+
+    #[test]
+    fn corrupt_cached_rule_is_rebuilt_from_the_signed_bundle_after_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
+        let checker = FakeChecker(RulesCheck::Passed);
+        let state = LeaseStateStore::load(temp.path());
+        let http = serving(&lease, Some(&bundle));
+        let trust = verifier(2);
+        assert!(matches!(
+            applier(temp.path(), &state, &http, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Applied { .. }
+        ));
+        let version = PathBuf::from(format!("1-{}", &digest[..12]));
+        let rule = temp
+            .path()
+            .join("rules")
+            .join(&version)
+            .join("codex/rule.yaml");
+        let original = fs::read(&rule).unwrap();
+        fs::write(&rule, b"not: [valid").unwrap();
+
+        // Restart: the state is reloaded unvalidated and the server is
+        // unreachable for bundles, so only the local signed bytes can repair it.
+        let restarted = LeaseStateStore::load(temp.path());
+        let offline = serving(&lease, None);
+        let trust = verifier(2);
+        assert_eq!(
+            applier(temp.path(), &restarted, &offline, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::NoChange
+        );
+        assert_eq!(fs::read(&rule).unwrap(), original);
+        assert_eq!(current_link(temp.path()), version);
+        assert_eq!(restarted.current().unwrap().bundle_digest, digest);
+        assert!(
+            offline.posts.lock().unwrap().is_empty(),
+            "no new acknowledgement or refusal"
+        );
+        let leftovers = fs::read_dir(temp.path().join("rules"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(
+            leftovers, 0,
+            "no staging or replaced folders are left behind"
+        );
+    }
+
+    #[test]
+    fn placeholder_rules_never_claim_an_applied_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
+        let checker = FakeChecker(RulesCheck::Passed);
+        let state = LeaseStateStore::load(temp.path());
+        let http = serving(&lease, Some(&bundle));
+        let trust = verifier(2);
+        applier(temp.path(), &state, &http, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+        assert!(state.current().is_some());
+
+        // The cached folder vanishes and the bundle cannot be refetched yet.
+        fs::remove_dir_all(
+            temp.path()
+                .join("rules")
+                .join(format!("1-{}", &digest[..12])),
+        )
+        .unwrap();
+        let offline = serving(&lease, None);
+        let trust = verifier(1);
+        assert_eq!(
+            applier(temp.path(), &state, &offline, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Retry
+        );
+        // Health reports the active bundle from rules/current, so the placeholder
+        // shows no active bundle, and nothing claims the bundle is applied.
+        assert_eq!(current_link(temp.path()), PathBuf::from("placeholder"));
+        assert!(state.snapshot().applied_digest.is_none());
+        // Records already written under the lease keep their admission window.
+        assert_eq!(state.lease_at(now).unwrap().lease_id, "lease-1");
+    }
+
+    #[test]
+    fn replay_guard_covers_state_written_before_the_mark_and_ignores_a_future_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, _) = fixture("machine-a", "monitor");
+        let checker = FakeChecker(RulesCheck::Passed);
+        let state = LeaseStateStore::load(temp.path());
+        let http = serving(&lease, Some(&bundle));
+        let trust = verifier(2);
+        applier(temp.path(), &state, &http, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+        let newer = relabeled(&lease, "lease-2", now - chrono::Duration::seconds(10));
+        let renew = serving(&newer, None);
+        let trust = verifier(1);
+        applier(temp.path(), &state, &renew, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+
+        // An older build wrote no mark: the accepted history still guards.
+        let mut upgraded = state.snapshot();
+        upgraded.newest_lease_issued_at = None;
+        state.replace(upgraded, now).unwrap();
+        let replay = serving(&lease, Some(&bundle));
+        let trust = verifier(1);
+        assert_eq!(
+            applier(temp.path(), &state, &replay, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::NoChange
+        );
+        assert_eq!(state.current().unwrap().lease_id, "lease-2");
+
+        // A corrupt mark far in the future never blocks a real lease.
+        state.discard_untrusted().unwrap();
+        let mut corrupt = state.snapshot();
+        corrupt.newest_lease_issued_at = Some(now + chrono::Duration::days(365));
+        state.replace(corrupt, now).unwrap();
+        let restore = serving(&newer, Some(&bundle));
+        let trust = verifier(2);
+        assert!(matches!(
+            applier(temp.path(), &state, &restore, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Applied { .. }
+        ));
+    }
+
+    #[test]
+    fn replayed_older_lease_changes_nothing_even_after_a_state_reset() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
+        let checker = FakeChecker(RulesCheck::Passed);
+        let state = LeaseStateStore::load(temp.path());
+        let http = serving(&lease, Some(&bundle));
+        let trust = verifier(2);
+        applier(temp.path(), &state, &http, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+        let newer = relabeled(&lease, "lease-2", now - chrono::Duration::seconds(10));
+        let renew = serving(&newer, None);
+        let trust = verifier(1);
+        assert!(matches!(
+            applier(temp.path(), &state, &renew, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Applied { .. }
+        ));
+
+        // A state reset forgets the accepted history; the server then replays
+        // lease-1, which is still inside its validity window.
+        state.discard_untrusted().unwrap();
+        ensure_placeholder_current(temp.path()).unwrap();
+        let replay = serving(&lease, Some(&bundle));
+        let trust = verifier(1);
+        assert_eq!(
+            applier(temp.path(), &state, &replay, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::NoChange
+        );
+        assert!(state.current().is_none(), "no transient activation");
+        assert!(state.snapshot().accepted_leases.is_empty());
+        assert_eq!(current_link(temp.path()), PathBuf::from("placeholder"));
+        assert!(replay.posts.lock().unwrap().is_empty());
+
+        // The newest lease restores monitoring from the cached signed folder.
+        let restore = serving(&newer, Some(&bundle));
+        let trust = verifier(2);
+        assert!(matches!(
+            applier(temp.path(), &state, &restore, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Applied { .. }
+        ));
+        assert_eq!(state.current().unwrap().lease_id, "lease-2");
+        assert_eq!(state.current().unwrap().bundle_digest, digest);
     }
 }

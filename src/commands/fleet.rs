@@ -48,6 +48,18 @@ pub fn handle_fleet(args: &[String]) {
                 .map_err(|error| status_code(error.code))
                 .map(|()| println!("fleet_credential_deleted key_id={key_id}"))
         }
+        [scope, action] if scope == "security" && action == "status" => {
+            crate::security::health::configured_forwarder_ack(chrono::Utc::now())
+                .map_err(|_| "security_state_unavailable")
+                .map(|(state, evidence)| {
+                    println!(
+                        "fleet_security_forwarder state={} undelivered={} parked={}",
+                        state.as_str(),
+                        evidence.undelivered_numbat_rows,
+                        evidence.parked_numbat_rows
+                    )
+                })
+        }
         [scope, flag] if scope == "cleanup" && flag == "--dry-run" => dirs::home_dir()
             .ok_or("home_unavailable")
             .map(|home| print_cleanup_plan(&crate::fleet::cleanup::plan_cleanup(&home))),
