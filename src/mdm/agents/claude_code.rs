@@ -1166,6 +1166,56 @@ mod tests {
     }
 
     #[test]
+    fn task9f3_claude_unquoted_space_paths_upgrade_and_uninstall() {
+        for program in [
+            "/Users/John Smith/.git-ai/bin/git-ai",
+            r"C:\Users\John Smith\.git-ai\bin\git-ai.exe",
+        ] {
+            let (_dir, path) = setup_test_env();
+            let other = json!({"type": "command", "command": "team hook"});
+            let old =
+                json!({"type": "command", "command": format!("{program} {CLAUDE_PRE_TOOL_CMD}")});
+            let mut original = json!({"hooks": {}});
+            for event in ["PreToolUse", "PostToolUse", "Stop"] {
+                original["hooks"][event] = json!([{"matcher": "*", "hooks": [other, old]}]);
+            }
+            fs::write(&path, original.to_string()).unwrap();
+            let params = HookInstallerParams {
+                binary_path: PathBuf::from("/Users/New User/.git-ai/bin/git-ai"),
+            };
+            let expected = format!(
+                "{} {}",
+                super::super::quoted_binary_path(&params.binary_path),
+                CLAUDE_PRE_TOOL_CMD
+            );
+            ClaudeCodeInstaller::install_hooks_at(&path, &params, false).unwrap();
+            let installed = read_settings(&path);
+            for event in ["PreToolUse", "PostToolUse", "Stop"] {
+                let hooks = &installed["hooks"][event][0]["hooks"];
+                assert_eq!(hooks.as_array().unwrap().len(), 2, "{program}: {event}");
+                assert_eq!(hooks[0], other);
+                assert_eq!(hooks[1]["command"].as_str(), Some(expected.as_str()));
+            }
+            assert_eq!(
+                ClaudeCodeInstaller::hook_status(&installed, &params),
+                (true, true)
+            );
+            assert!(
+                ClaudeCodeInstaller::install_hooks_at(&path, &params, false)
+                    .unwrap()
+                    .is_none()
+            );
+            ClaudeCodeInstaller::uninstall_hooks_at(&path, false).unwrap();
+            for event in ["PreToolUse", "PostToolUse", "Stop"] {
+                assert_eq!(
+                    read_settings(&path)["hooks"][event][0]["hooks"],
+                    json!([other])
+                );
+            }
+        }
+    }
+
+    #[test]
     fn c1_no_hooks_returns_not_installed() {
         let settings = json!({});
         let (installed, up_to_date) = ClaudeCodeInstaller::hook_status(&settings, &params());

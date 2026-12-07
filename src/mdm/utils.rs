@@ -600,7 +600,29 @@ pub fn is_git_ai_agent_checkpoint_command(cmd: &str, agent: &str) -> bool {
     let Some(words) = shlex::split(&normalized) else {
         return false;
     };
-    words.len() == 1 && matches!(words[0].rsplit('/').next(), Some("git-ai" | "git-ai.exe"))
+    if words.len() == 1 {
+        return matches!(words[0].rsplit('/').next(), Some("git-ai" | "git-ai.exe"));
+    }
+    // Older installers emitted absolute executable paths without quoting them.
+    // Recover that exact legacy shape without claiming commands such as
+    // `echo /usr/bin/git-ai`, quoted fragments, or shell expressions.
+    let bytes = normalized.as_bytes();
+    let absolute = normalized.starts_with('/')
+        || normalized.starts_with("~/")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/');
+    words.len() > 1
+        && absolute
+        && !program
+            // Before d67f94266, Windows canonicalization's literal prefix was
+            // embedded in hook paths. Its `?` is not a shell expression.
+            .strip_prefix(r"\\?\")
+            .unwrap_or(program)
+            .chars()
+            .any(|c| c.is_control() || "\"';&|$`<>()*?[]{}!#".contains(c))
+        && matches!(normalized.rsplit('/').next(), Some("git-ai" | "git-ai.exe"))
 }
 
 /// Generate a diff between old and new content
@@ -1049,6 +1071,39 @@ mod tests {
 
     #[test]
     fn task9f3_agent_hook_ownership_is_exact_and_legacy_paths_can_upgrade() {
+        // Production history: e8a47461d (PATH Claude; absolute Cursor),
+        // 228d9690d (absolute Claude), d67f94266 (canonical prefix cleanup),
+        // 268794e93/a7266ce2e (Windows shell
+        // path normalization), df2c831f8 (Codex hooks), d7e679843 (guards).
+        for agent in ["claude", "cursor", "codex"] {
+            for program in [
+                "git-ai",
+                "/usr/local/bin/git-ai",
+                "/Users/John Smith/.git-ai/bin/git-ai",
+                "~/John Smith/.git-ai/bin/git-ai",
+                r"C:\Users\John Smith\.git-ai\bin\git-ai.exe",
+                r"\\?\C:\Users\John Smith\.git-ai\bin\git-ai.exe",
+                r"\\?\UNC\server\share\John Smith\git-ai.exe",
+                "C:/Users/John Smith/.git-ai/bin/git-ai.exe",
+                "/c/Users/John Smith/.git-ai/bin/git-ai.exe",
+                "/C:/Users/John Smith/.git-ai/bin/git-ai.exe",
+            ] {
+                let command = format!("{program} checkpoint {agent} --hook-input stdin");
+                assert!(
+                    is_git_ai_agent_checkpoint_command(&command, agent),
+                    "{command}"
+                );
+                if agent == "codex" {
+                    for guard in [">/dev/null 2>&1 || true", ">NUL 2>&1 || exit 0"] {
+                        let guarded = format!("{command} {guard}");
+                        assert!(
+                            is_git_ai_agent_checkpoint_command(&guarded, agent),
+                            "{guarded}"
+                        );
+                    }
+                }
+            }
+        }
         for command in [
             "/old/git-ai checkpoint cursor --hook-input stdin",
             "'/old tools/git-ai' checkpoint cursor --hook-input stdin",
@@ -1067,6 +1122,17 @@ mod tests {
             "git-ai checkpoint cursor-background --hook-input stdin",
             "git-ai checkpoint claude --hook-input stdin",
             "git-ai checkpoint cursor --hook-input stdin; echo other",
+            "echo /usr/bin/git-ai checkpoint cursor --hook-input stdin",
+            "relative tools/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John; Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John& Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John| Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/$John Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/`John` Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John< Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John> Smith/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/John( Smith)/git-ai checkpoint cursor --hook-input stdin",
+            "/Users/'John Smith'/git-ai other checkpoint cursor --hook-input stdin",
         ] {
             assert!(
                 !is_git_ai_agent_checkpoint_command(command, "cursor"),
