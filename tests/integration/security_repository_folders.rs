@@ -5,7 +5,8 @@
 use crate::repos::test_file::ExpectedLineExt;
 use crate::repos::test_repo::TestRepo;
 use git_ai::security::delivery_queue::SecurityRecordQueue;
-use git_ai::security::repository_folders::{enrolled_path_hashes, numbat_path_hash};
+use git_ai::security::records::hash_project_path;
+use git_ai::security::repository_folders::enrolled_path_hashes;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -80,7 +81,7 @@ fn enrolled_working_tree_is_remembered_and_matches_numbats_hash() {
     let agent_cwd = repo.canonical_path().to_string_lossy().into_owned();
     assert_eq!(
         hashes
-            .get(&numbat_path_hash(&agent_cwd).unwrap())
+            .get(&hash_project_path(&agent_cwd))
             .map(String::as_str),
         Some(REPOSITORY_ID)
     );

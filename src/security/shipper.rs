@@ -236,10 +236,11 @@ pub(crate) fn increment(counters: &mut BTreeMap<String, u64>, name: &str) {
     *counters.entry(name.to_string()).or_default() += 1;
 }
 
+/// `enrolled`: normalized repository URL to TrackAI repository ID (W62).
 pub fn poll_configured_security_records(
     leases: &dyn SecurityLeaseContext,
     binding: Option<&MetricDeliveryHealthBinding>,
-    repositories: &HashMap<String, String>,
+    enrolled: &HashMap<String, String>,
     joins: &mut PermissionJoinTracker,
     now: u64,
 ) -> Result<(), GitAiError> {
@@ -253,12 +254,14 @@ pub fn poll_configured_security_records(
             "retired Task6 security rows dropped"
         );
     }
+    let repositories =
+        crate::security::repository_folders::enrolled_path_hashes_in(&queue, enrolled)?;
     let caught_up = poll_security_records(
         &configured_records_path()?,
         &mut queue,
         leases,
         binding,
-        repositories,
+        &repositories,
         joins,
         now,
     )?;

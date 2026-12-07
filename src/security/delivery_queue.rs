@@ -18,6 +18,10 @@ const MAX_ATTEMPTS: u32 = 6;
 const TOOL_CALL_DAYS: i64 = 7;
 /// How many working-tree folders are remembered for enrolled-repository matching.
 const MAX_REPOSITORY_FOLDERS: i64 = 512;
+const REPOSITORY_FOLDERS_DDL: &str = "CREATE TABLE IF NOT EXISTS security_repository_folders (
+    folder TEXT PRIMARY KEY, repository_url TEXT NOT NULL, seen_at_ms INTEGER NOT NULL)";
+/// The checkpoint-side write is best effort: it never waits long on the shipper.
+const REPOSITORY_FOLDER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 /// Failure codes that mean the server could not be reached or asked us to come
 /// back later. Rows parked on these get one more retry cycle once a later
 /// delivery succeeds; every other code is final when its attempts run out.
@@ -148,12 +152,9 @@ impl SecurityRecordQueue {
             CREATE TABLE IF NOT EXISTS security_transcript_offsets (
                 transcript TEXT PRIMARY KEY, byte_offset INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS security_repository_folders (
-                folder TEXT PRIMARY KEY, repository_url TEXT NOT NULL,
-                seen_at_ms INTEGER NOT NULL
-            );
             "#,
         )?;
+        connection.execute_batch(REPOSITORY_FOLDERS_DDL)?;
         if add_column_if_missing(
             &connection,
             "security_record_queue",
@@ -439,22 +440,24 @@ impl SecurityRecordQueue {
         repository_url: &str,
         seen_at: DateTime<Utc>,
     ) -> Result<(), GitAiError> {
-        let tx = self.connection.transaction()?;
-        tx.execute(
-            "INSERT INTO security_repository_folders(folder,repository_url,seen_at_ms)
-             VALUES(?1,?2,?3)
-             ON CONFLICT(folder) DO UPDATE SET
-                repository_url=excluded.repository_url, seen_at_ms=excluded.seen_at_ms",
-            params![folder, repository_url, seen_at.timestamp_millis()],
-        )?;
-        tx.execute(
-            "DELETE FROM security_repository_folders WHERE folder NOT IN (
-                SELECT folder FROM security_repository_folders
-                ORDER BY seen_at_ms DESC, folder LIMIT ?1)",
-            params![MAX_REPOSITORY_FOLDERS],
-        )?;
-        tx.commit()?;
-        Ok(())
+        upsert_repository_folder(&mut self.connection, folder, repository_url, seen_at)
+    }
+
+    /// `note_repository_folder` for the daemon's checkpoint and commit
+    /// processing: opens only this table, with a short busy timeout, instead of
+    /// the whole queue and its migrations.
+    pub fn note_repository_folder_at(
+        internal_dir: &Path,
+        folder: &str,
+        repository_url: &str,
+        seen_at: DateTime<Utc>,
+    ) -> Result<(), GitAiError> {
+        std::fs::create_dir_all(internal_dir)?;
+        let mut connection =
+            crate::sqlite::open_with_memory_limits(internal_dir.join("security-findings.db"))?;
+        connection.busy_timeout(REPOSITORY_FOLDER_BUSY_TIMEOUT)?;
+        connection.execute_batch(REPOSITORY_FOLDERS_DDL)?;
+        upsert_repository_folder(&mut connection, folder, repository_url, seen_at)
     }
 
     /// Every remembered (folder, normalized repository URL).
@@ -916,6 +919,30 @@ fn settle_legacy_parked_rows(connection: &Connection) -> Result<(), GitAiError> 
             params![sql_i64(finalized as u64, "counter")?],
         )?;
     }
+    Ok(())
+}
+
+fn upsert_repository_folder(
+    connection: &mut Connection,
+    folder: &str,
+    repository_url: &str,
+    seen_at: DateTime<Utc>,
+) -> Result<(), GitAiError> {
+    let tx = connection.transaction()?;
+    tx.execute(
+        "INSERT INTO security_repository_folders(folder,repository_url,seen_at_ms)
+         VALUES(?1,?2,?3)
+         ON CONFLICT(folder) DO UPDATE SET
+            repository_url=excluded.repository_url, seen_at_ms=excluded.seen_at_ms",
+        params![folder, repository_url, seen_at.timestamp_millis()],
+    )?;
+    tx.execute(
+        "DELETE FROM security_repository_folders WHERE folder NOT IN (
+            SELECT folder FROM security_repository_folders
+            ORDER BY seen_at_ms DESC, folder LIMIT ?1)",
+        params![MAX_REPOSITORY_FOLDERS],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

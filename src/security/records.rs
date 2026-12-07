@@ -669,7 +669,7 @@ mod tests {
             .unwrap()
             .json
         };
-        let hash = crate::security::repository_folders::numbat_path_hash;
+        let hash = |path: &str| Some(hash_project_path(path));
         let enrolled = project(hash(folder));
         assert_eq!(
             enrolled["repository"],
@@ -752,6 +752,40 @@ mod tests {
             hash_project_path(r"C:\repo\a"),
             hash_project_path("C:/repo/a")
         );
+    }
+
+    /// Expected values printed by numbat `20a5a52`'s own `HashPath` code
+    /// (W62 relies on an exact match, including Go `path.Clean` edge cases).
+    #[test]
+    fn repository_hash_equals_numbats_own_output() {
+        let repo = "sha256:1e085bfea3e9317ff365368f83e12637f731b1354db8e4aaebae6594167908e7";
+        let root = "sha256:8a5edab282632443219e051e4ade2d1d5bbc671c781051bf1437897cbdfea0f1";
+        for (path, expected) in [
+            ("/Users/dev/work/repo", repo),
+            ("/Users/dev/work/repo/", repo),
+            (" /Users/dev//work/./repo/sub/.. ", repo),
+            (
+                r"C:\Users\dev\repo",
+                "sha256:ccceede5292e999c19f65be26fdf2849b65912eca4827cbaffc3867aaa8db32b",
+            ),
+            (
+                "/../a",
+                "sha256:6a50dc8584134c7de537c0052ff6d236bf874355e050c90523e0c5ff2a543a28",
+            ),
+            (
+                "a/../../b",
+                "sha256:95cd90691029e024c503c2e3ab5ff7a0942db2acc0d158eefb2ffdc75fd45604",
+            ),
+            ("/", root),
+            ("/a/b/../../..", root),
+            (
+                "relative/x/",
+                "sha256:a50eb0de0ae3edcf4ae9c5ee14f59e5e6a4c62855c652d3d0d24360b62fe6d35",
+            ),
+            ("  ", ""),
+        ] {
+            assert_eq!(hash_project_path(path), expected, "{path:?}");
+        }
     }
 
     #[test]

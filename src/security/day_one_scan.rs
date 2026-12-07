@@ -301,14 +301,14 @@ fn run_once(
     )
 }
 
-/// `repositories`: enrolled folders' path hashes to repository IDs (W62).
+/// `enrolled`: normalized repository URL to TrackAI repository ID (W62).
 fn run_once_with(
     binary: &Path,
     internal_dir: &Path,
     context: &LeaseStateStore,
     binding: &MetricDeliveryHealthBinding,
     timeout: Duration,
-    repositories: &HashMap<String, String>,
+    enrolled: &HashMap<String, String>,
 ) -> Result<(), GitAiError> {
     let now = Utc::now();
     let Some(lease) = context.lease_at(now) else {
@@ -363,6 +363,8 @@ fn run_once_with(
     #[cfg(unix)]
     fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700))?;
     let queue = SecurityRecordQueue::open_at_path(&internal_dir.join("security-findings.db"))?;
+    let repositories =
+        crate::security::repository_folders::enrolled_path_hashes_in(&queue, enrolled)?;
     let mut all_ok = true;
     let mut failed_agents = Vec::new();
     for (agent, source) in managed_agents() {
@@ -391,7 +393,7 @@ fn run_once_with(
                     context,
                     &lease.lease_id,
                     (&tenant_id, &machine_id, agent),
-                    repositories,
+                    &repositories,
                 )
             } else {
                 Ok(false)
@@ -493,9 +495,10 @@ pub fn spawn_if_due() {
                 configured_lease_context(),
                 &binding,
                 AGENT_TIMEOUT,
-                &crate::security::repository_folders::configured_enrolled_path_hashes(
-                    runtime.as_ref(),
-                ),
+                &runtime
+                    .as_ref()
+                    .map(|runtime| runtime.enrolled_repository_ids())
+                    .unwrap_or_default(),
             )
         })();
         if let Err(error) = result {
