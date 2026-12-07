@@ -8,19 +8,22 @@ Branch: `task/Task9f3-intel-lifecycle-gitai`; base `origin/main` at
 
 | Item | Status |
 |---|---|
-| Required attribution events | 🟡 Ownership, status and upgrade fixes implemented; founder full suite passed at `c0865a89a`; independent review pending. |
+| Required attribution events | 🟡 Ownership, status and upgrade fixes reviewed at `191f5e23f`; final founder full suite pending on the fixed code. |
 | Release smoke on both Macs | 🟡 Procedure written in `docs/task9-release-smoke.md`; neither device rerun. |
 | Windows Graphite hygiene | 🟡 Windows CI excludes `graphite::*` and skips installing its CLI; hosted CI not run. |
 | Intel IT-T9-02 | ⬜ Current package build and checkpoints 1–5 not rerun. |
 | Jamf IT-T9-03 | ⬜ Deferred for discussion with the founder after the Intel lane; no procurement requested or prerequisites confirmed. |
-| Review | ⬜ Independent cross-agent review pending. |
+| Review | ✅ Claude: ready to push at `191f5e23f`, conditional on the final full Cargo suite. |
 
 ## Implemented interfaces
 
 - `mdm::utils::is_git_ai_agent_checkpoint_command(command, agent) -> bool`:
   recognizes our direct commands, legacy argument-free checkpoint hooks and
-  known guards. Another command merely mentioning GitAI is kept. Ambiguous
-  custom shell wrappers and unquoted paths with spaces are not reclaimed.
+  known guards. Another command merely mentioning GitAI is kept. Legacy
+  unquoted paths with spaces are recognized only with an absolute/home/drive
+  prefix, the expected executable basename and no quotes or shell expressions.
+  The old Windows canonical prefix is also covered. Ambiguous custom shell
+  wrappers are not reclaimed.
 - Claude status checks all three events, catch-all matcher, handler type and
   current binary. It no longer reports a missing PostToolUse or stale command
   as current. Install/uninstall match only Claude checkpoint commands.
@@ -59,6 +62,24 @@ component; no catalogued component was ported. No dependency was added.
   main. An unmerged candidate must never be recorded as a main artifact.
 - TrackAI status-board rows will be updated on a separate TrackAI branch when
   current live results exist; no other agent's checkout was edited.
+
+## Cross-agent review
+
+Claude initially returned `fix first` on `c0865a89a`: legacy unquoted paths
+with spaces were not recognized; add Codex TOML idempotency coverage and
+history-based command cases. Fixed in `191f5e23f`. Rust 1.93.0 focused runs:
+13 unit tests and the real Cursor install/upgrade/uninstall regression passed,
+zero failures; formatting and lint passed. The tests cover POSIX and Windows
+legacy spellings on the Intel test host; native Windows CI remains pending.
+
+Claude re-reviewed `191f5e23f` without rerunning tests and returned **ready to
+push**, conditional on the founder's full suite before merge.
+
+Non-blocking limitation from review: legacy unquoted paths containing shell
+metacharacters, including parentheses in `C:\Program Files (x86)\...`, are
+not reclaimed. Current installs use the user's `.git-ai/bin`; newly generated
+quoted paths support such characters. Do not loosen legacy ownership matching
+to reclaim ambiguous shell expressions.
 
 ## Test coverage
 
@@ -99,8 +120,10 @@ component; no catalogued component was ported. No dependency was added.
 
 ## Integration test impact
 
-No new IT IDs. The full Cargo suite has passed; independent review still
-blocks this GitAI merge. None of these tests replaces the live package gates.
+No new IT IDs. The earlier full Cargo suite passed at `c0865a89a`; the source
+fix at `191f5e23f` requires its own final full run before push/merge. Independent
+review is complete, conditional on that run. None of these tests replaces the
+live package gates.
 
 | ID / gate | Required evidence | Status / gating |
 |---|---|---|
@@ -113,10 +136,14 @@ blocks this GitAI merge. None of these tests replaces the live package gates.
 `debug_diagnostics` separately as documented in the merged Endpoint-fixes
 handoff. Blocking: this PR.~~ Passed 2026-12-07 at `c0865a89a`.
 
-**FOUNDER:** independent cross-agent review of this branch against
-`origin/main` (`42e4629ef`). Blocking: push/merge. Code is at `c0865a89a`;
-the following evidence update changes only this handoff. No test rerun is
-needed for this documentation-only result recording.
+~~**FOUNDER:** independent cross-agent review against `origin/main`
+(`42e4629ef`). Blocking: push/merge.~~ Claude accepted `191f5e23f` on
+2026-12-07, conditional on the final full suite.
+
+**FOUNDER:** run the complete Cargo suite on the fixed code, with
+`debug_diagnostics` separately. Blocking: push/merge. The commands in the
+founder gate select Rust 1.93.0 and the C locale, show live progress and retain
+local logs. The previous full run does not satisfy this new source revision.
 
 Use one founder gate at a time for live actions;
 rotation/revoke still require scoped dry runs and explicit confirmation.
@@ -129,11 +156,24 @@ including other owners' values, rather than inferring absence from exit 0.
 The package's Numbat agent map is separate from attribution adapters and is
 unchanged. `transcript_sweep` is unchanged. The historical unsigned Numbat
 reference is `b80672486b0e05b4eb13033b0546fddddde71c7792a6e1cceb9cd19240771667`
-(`packaging/macos/IT_T20H02_EVIDENCE.md`); a fresh reproducible build with
-side-by-side Go 1.26.9 / GOTOOLCHAIN=local must match before packaging.
+(`packaging/macos/IT_T20H02_EVIDENCE.md`). The founder's fresh reproducible build
+with private side-by-side Go 1.26.9 / GOTOOLCHAIN=local matched exactly on
+2026-12-07. The component is under
+`target/task9-evidence/task9f3-preflight/numbat-build/`; no Endpoint installed.
+
+Managed auto-update still uses `UnavailableVerifier` in the telemetry worker
+and post-shutdown installer. IT-M9-01 therefore remains pending Task15 fleet
+verification wiring; manual PKG update/rollback is a separate native gate.
+Equal version strings also produce a managed-update no-op. No managed success
+is inferred from replacing two debug packages both labelled 1.6.19.
+
+The founder confirms a second Mac (Mac Mini) and administrator access; its
+reported version/build needs checking before enrollment. Personal Apple
+Account use for the development trial's APNs certificate is founder-approved;
+Jamf tenant/APNs setup/enrollment are still pending, not passed.
 
 ## Effort
 
 Initial estimate: 4–6 hours for hooks/docs/CI/full tests; another 2–3 hours
-founder-assisted lifecycle. Actual remains open while review and live gates
-are pending. No final closeout or completed Task9 claim yet.
+founder-assisted lifecycle. Actual remains open while the final full suite
+and live gates are pending. No final closeout or completed Task9 claim yet.
