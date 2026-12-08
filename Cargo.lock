@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "git-ai"
-version = "1.6.19-task9f4a.1"
+version = "1.6.19-task9f4a.2"
 dependencies = [
  "base64",
  "chrono",
