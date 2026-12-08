@@ -22,10 +22,13 @@
 //! never consulted here. The existing interactive `git-ai upgrade` contract is
 //! untouched; this module shares its checksum parsing and installer runner.
 //!
-//! Production uses [`super::UnavailableVerifier`] until Task15 lands, so no
-//! managed release can stage or install in production yet. Unit-test fake
-//! fetchers/installers are engineering evidence only and are not production
-//! verification.
+//! Task15 verifies complete retained authorization before staging and again
+//! after shutdown. Script AND component binary are pinned by the release manifest;
+//! the installer consumes the verified local binary without a second download.
+//! This updates the GitAI component, not the root-owned combined Endpoint PKG.
+//! Windows' detached installer stays unavailable for this verified-file handoff
+//! until Task9g supplies acknowledged ownership/lifetime. Native platform claims
+//! still require founder gates; test fake installers are engineering evidence.
 
 use super::{
     BootstrapRepositories, ConfigurationVerifier, DesiredReleaseAuthorization,
@@ -41,6 +44,8 @@ const VERSION_FILE: &str = "version";
 const MANIFEST_SHA_FILE: &str = "manifest.sha256";
 const MANIFEST_FILE: &str = "manifest";
 const SCRIPT_FILE: &str = "script";
+const BINARY_FILE: &str = "binary";
+const MAX_STAGED_BINARY_BYTES: usize = 512 * 1024 * 1024;
 const BINDING_ID_FILE: &str = "config.id";
 const BINDING_EPOCH_FILE: &str = "config.epoch";
 const MAX_STAGED_MANIFEST_BYTES: usize = 256 * 1024;
@@ -58,6 +63,7 @@ pub enum ManagedUpdateError {
     UnexpectedTagOrUrl,
     StageFailed,
     InstallFailed,
+    InstallerUnavailable,
 }
 
 impl std::fmt::Display for ManagedUpdateError {
@@ -71,6 +77,7 @@ impl std::fmt::Display for ManagedUpdateError {
             Self::UnexpectedTagOrUrl => "managed_unexpected_tag_or_url",
             Self::StageFailed => "managed_stage_failed",
             Self::InstallFailed => "managed_install_failed",
+            Self::InstallerUnavailable => "managed_installer_unavailable",
         };
         formatter.write_str(code)
     }
@@ -84,6 +91,7 @@ pub struct VerifiedBundle {
     pub tag: String,
     pub manifest: Vec<u8>,
     pub script: Vec<u8>,
+    pub binary: Vec<u8>,
 }
 
 impl std::fmt::Debug for VerifiedBundle {
@@ -94,6 +102,7 @@ impl std::fmt::Debug for VerifiedBundle {
             .field("tag", &self.tag)
             .field("manifest_bytes", &self.manifest.len())
             .field("script_bytes", &self.script.len())
+            .field("binary_bytes", &self.binary.len())
             .finish()
     }
 }
@@ -130,7 +139,12 @@ pub trait BundleFetch {
 
 /// Installer side effects for post-shutdown installation.
 pub trait BundleInstall {
-    fn run_installer(&self, script: &str, tag: &str) -> Result<(), ManagedUpdateError>;
+    fn run_installer(
+        &self,
+        script: &str,
+        tag: &str,
+        binary_path: &Path,
+    ) -> Result<(), ManagedUpdateError>;
 }
 
 /// Production fetcher: direct HTTPS fetch.
@@ -138,13 +152,25 @@ pub struct ProductionBundleFetch;
 
 impl BundleFetch for ProductionBundleFetch {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ManagedUpdateError> {
-        let (_agent, request) = crate::api::client::ApiContext::http_get(url, Some(30));
-        let response =
-            crate::http::send(request).map_err(|_| ManagedUpdateError::DownloadFailed)?;
-        if response.status_code != 200 {
+        let (_agent, request) = crate::api::client::ApiContext::http_get(url, Some(60));
+        let mut response = request
+            .call()
+            .map_err(|_| ManagedUpdateError::DownloadFailed)?;
+        if response.status() != 200 {
             return Err(ManagedUpdateError::DownloadFailed);
         }
-        Ok(response.as_bytes().to_vec())
+        response
+            .body_mut()
+            .with_config()
+            .limit(if url.ends_with("SHA256SUMS") {
+                MAX_STAGED_MANIFEST_BYTES as u64
+            } else if url.ends_with("install.sh") || url.ends_with("install.ps1") {
+                MAX_STAGED_SCRIPT_BYTES as u64
+            } else {
+                MAX_STAGED_BINARY_BYTES as u64
+            })
+            .read_to_vec()
+            .map_err(|_| ManagedUpdateError::DownloadFailed)
     }
 }
 
@@ -152,10 +178,45 @@ impl BundleFetch for ProductionBundleFetch {
 pub struct ProductionBundleInstaller;
 
 impl BundleInstall for ProductionBundleInstaller {
-    fn run_installer(&self, script: &str, tag: &str) -> Result<(), ManagedUpdateError> {
-        crate::commands::upgrade::run_install_script(script, tag, true)
-            .map_err(|_| ManagedUpdateError::InstallFailed)
+    fn run_installer(
+        &self,
+        script: &str,
+        tag: &str,
+        binary_path: &Path,
+    ) -> Result<(), ManagedUpdateError> {
+        #[cfg(windows)]
+        {
+            // The existing Windows runner detaches; it cannot safely consume a
+            // staging file that is cleared on return. Task9g must supply a
+            // synchronous/acknowledged handoff before this route is supported.
+            let _ = (script, tag, binary_path);
+            Err(ManagedUpdateError::InstallerUnavailable)
+        }
+        #[cfg(not(windows))]
+        {
+            crate::commands::upgrade::run_managed_install_script(script, tag, binary_path)
+                .map_err(|_| ManagedUpdateError::InstallFailed)
+        }
     }
+}
+
+fn platform_binary_name() -> String {
+    format!(
+        "git-ai-{}-{}{}",
+        if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(windows) {
+            "windows"
+        } else {
+            "linux"
+        },
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        },
+        if cfg!(windows) { ".exe" } else { "" }
+    )
 }
 
 fn expected_manifest_url(release_tag: &str) -> String {
@@ -225,11 +286,26 @@ pub fn fetch_and_verify_bundle(
     if !valid_staged_tag(&release.release_tag) {
         return Err(ManagedUpdateError::UnexpectedTagOrUrl);
     }
+    let binary_name = platform_binary_name();
+    let expected_binary = checksums
+        .get(&binary_name)
+        .ok_or(ManagedUpdateError::MissingAssetChecksum)?;
+    let binary_url = format!(
+        "https://github.com/mahamannu-ux/git-ai/releases/download/{}/{}",
+        release.release_tag, binary_name
+    );
+    let binary = fetch.fetch_bytes(&binary_url)?;
+    if binary.is_empty() || binary.len() > MAX_STAGED_BINARY_BYTES {
+        return Err(ManagedUpdateError::DownloadFailed);
+    }
+    crate::commands::upgrade::verify_sha256(&binary, expected_binary)
+        .map_err(|_| ManagedUpdateError::AssetDigestMismatch)?;
     Ok(FetchOutcome::Verified(VerifiedBundle {
         version: release.version.clone(),
         tag: release.release_tag.clone(),
         manifest: manifest_bytes,
         script: script.as_bytes().to_vec(),
+        binary,
     }))
 }
 
@@ -254,7 +330,14 @@ fn write_staged_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Managed
 }
 
 fn read_staged_file(dir: &Path, name: &str, maximum: usize) -> Result<Vec<u8>, ManagedUpdateError> {
-    let bytes = std::fs::read(dir.join(name)).map_err(|_| ManagedUpdateError::StageFailed)?;
+    let path = dir.join(name);
+    let size = std::fs::metadata(&path)
+        .map_err(|_| ManagedUpdateError::StageFailed)?
+        .len();
+    if size == 0 || size > maximum as u64 {
+        return Err(ManagedUpdateError::StageFailed);
+    }
+    let bytes = std::fs::read(path).map_err(|_| ManagedUpdateError::StageFailed)?;
     if bytes.is_empty() || bytes.len() > maximum {
         return Err(ManagedUpdateError::StageFailed);
     }
@@ -268,6 +351,7 @@ fn clear_staging_dir(dir: &Path) {
         MANIFEST_SHA_FILE,
         MANIFEST_FILE,
         SCRIPT_FILE,
+        BINARY_FILE,
         BINDING_ID_FILE,
         BINDING_EPOCH_FILE,
     ] {
@@ -366,6 +450,7 @@ pub fn stage_verified_bundle(
     )?;
     write_staged_file(staging_dir, MANIFEST_FILE, &bundle.manifest)?;
     write_staged_file(staging_dir, SCRIPT_FILE, &bundle.script)?;
+    write_staged_file(staging_dir, BINARY_FILE, &bundle.binary)?;
     Ok(())
 }
 
@@ -411,6 +496,7 @@ pub fn authorize_and_stage(
         && binding_matches(&authorization, &binding)
         && staging_dir.join(MANIFEST_FILE).is_file()
         && staging_dir.join(SCRIPT_FILE).is_file()
+        && staging_dir.join(BINARY_FILE).is_file()
     {
         return Ok(StageOutcome::Staged {
             version: binding.version,
@@ -526,6 +612,7 @@ pub fn install_managed_update_post_shutdown(
             binding_matches(&authorization, &binding)
                 && staging_dir.join(MANIFEST_FILE).is_file()
                 && staging_dir.join(SCRIPT_FILE).is_file()
+                && staging_dir.join(BINARY_FILE).is_file()
         }
         None => false,
     };
@@ -577,7 +664,13 @@ fn install_staged_files(
         .map_err(|_| ManagedUpdateError::AssetDigestMismatch)?;
     let script_str =
         std::str::from_utf8(&script).map_err(|_| ManagedUpdateError::ManifestNotUtf8)?;
-    installer.run_installer(script_str, tag)?;
+    let expected_binary = checksums
+        .get(&platform_binary_name())
+        .ok_or(ManagedUpdateError::MissingAssetChecksum)?;
+    let binary = read_staged_file(staging_dir, BINARY_FILE, MAX_STAGED_BINARY_BYTES)?;
+    crate::commands::upgrade::verify_sha256(&binary, expected_binary)
+        .map_err(|_| ManagedUpdateError::AssetDigestMismatch)?;
+    installer.run_installer(script_str, tag, &staging_dir.join(BINARY_FILE))?;
     Ok(StagedInstallOutcome::Installed {
         version,
         tag: tag.to_string(),
@@ -642,8 +735,14 @@ mod tests {
     }
 
     impl BundleInstall for FakeInstaller {
-        fn run_installer(&self, script: &str, tag: &str) -> Result<(), ManagedUpdateError> {
+        fn run_installer(
+            &self,
+            script: &str,
+            tag: &str,
+            binary_path: &Path,
+        ) -> Result<(), ManagedUpdateError> {
             assert!(!script.is_empty());
+            assert!(!std::fs::read(binary_path).unwrap().is_empty());
             *self.install_tag.borrow_mut() = Some(tag.to_string());
             *self.installs.borrow_mut() += 1;
             if self.fail {
@@ -701,6 +800,17 @@ mod tests {
             path,
         );
         assert_eq!(outcome.result, super::super::AcknowledgementResult::Applied);
+    }
+
+    fn manifest_for(asset: &[u8]) -> Vec<u8> {
+        format!(
+            "{}  {}\n{}  {}\n",
+            sha_hex(asset),
+            platform_script_name(),
+            sha_hex(asset),
+            platform_binary_name()
+        )
+        .into_bytes()
     }
 
     fn auth_for_test(version: &str, tag: &str, manifest_sha: &str) -> DesiredReleaseAuthorization {
@@ -898,7 +1008,7 @@ mod tests {
     #[test]
     fn exact_authorized_release_verifies_pinned_manifest_and_exact_tag_assets() {
         let asset = b"#!/bin/sh\necho managed\n".to_vec();
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         let auth = auth_for_test("9.8.7", "v9.8.7", &sha_hex(&manifest));
         let fetch = FakeFetch::success(manifest.clone(), asset.clone());
         let outcome = fetch_and_verify_bundle(&auth, "1.6.19", &fetch).unwrap();
@@ -918,6 +1028,10 @@ mod tests {
                     "https://github.com/mahamannu-ux/git-ai/releases/download/v9.8.7/{}",
                     platform_script_name()
                 ),
+                format!(
+                    "https://github.com/mahamannu-ux/git-ai/releases/download/v9.8.7/{}",
+                    platform_binary_name()
+                ),
             ]
         );
         for url in fetch.urls.borrow().iter() {
@@ -932,7 +1046,7 @@ mod tests {
         let path = temp.path().join("fleet/state.json");
         let staging = temp.path().join("pending");
         let asset = b"#!/bin/sh\necho managed\n".to_vec();
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         let candidate = v2_config(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             1,
@@ -988,8 +1102,7 @@ mod tests {
         let verifier = Verifier(VerificationResult::Verified);
 
         let asset_a = b"#!/bin/sh\necho a\n".to_vec();
-        let manifest_a =
-            format!("{}  {}\n", sha_hex(&asset_a), platform_script_name()).into_bytes();
+        let manifest_a = manifest_for(&asset_a);
         persist(
             &path,
             &v2_config(
@@ -1032,8 +1145,7 @@ mod tests {
 
         // Active reassigned to B: the stale A bundle is cleared, never installed.
         let asset_b = b"#!/bin/sh\necho b\n".to_vec();
-        let manifest_b =
-            format!("{}  {}\n", sha_hex(&asset_b), platform_script_name()).into_bytes();
+        let manifest_b = manifest_for(&asset_b);
         persist(
             &path,
             &v2_config(
@@ -1058,8 +1170,7 @@ mod tests {
             StageOutcome::Staged { .. }
         ));
         let asset_c = b"#!/bin/sh\necho c\n".to_vec();
-        let manifest_c =
-            format!("{}  {}\n", sha_hex(&asset_c), platform_script_name()).into_bytes();
+        let manifest_c = manifest_for(&asset_c);
         persist(
             &path,
             &v2_config(
@@ -1120,7 +1231,7 @@ mod tests {
         );
         assert_eq!(fetch.urls.borrow().len(), 2);
 
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         let auth = auth_for_test("9.8.7", "v9.8.7", &sha_hex(&manifest));
         let fetch = FakeFetch {
             manifest: Err(ManagedUpdateError::DownloadFailed),
@@ -1156,8 +1267,7 @@ mod tests {
         let staging = temp.path().join("staging");
 
         let old_asset = b"#!/bin/sh\necho old\n".to_vec();
-        let old_manifest =
-            format!("{}  {}\n", sha_hex(&old_asset), platform_script_name()).into_bytes();
+        let old_manifest = manifest_for(&old_asset);
         let previous = v2_config(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             1,
@@ -1166,8 +1276,7 @@ mod tests {
             &sha_hex(&old_manifest),
         );
         let new_asset = b"#!/bin/sh\necho new\n".to_vec();
-        let new_manifest =
-            format!("{}  {}\n", sha_hex(&new_asset), platform_script_name()).into_bytes();
+        let new_manifest = manifest_for(&new_asset);
         let active = v2_config(
             "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
             2,
@@ -1259,7 +1368,7 @@ mod tests {
     #[test]
     fn equal_version_is_a_noop_with_zero_calls() {
         let asset = b"#!/bin/sh\necho managed\n".to_vec();
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         let auth = auth_for_test("9.8.7", "v9.8.7", &sha_hex(&manifest));
         let fetch = FakeFetch::success(manifest, asset);
         assert_eq!(
@@ -1275,7 +1384,7 @@ mod tests {
         let path = temp.path().join("fleet/state.json");
         let staging = temp.path().join("staging");
         let asset = b"#!/bin/sh\necho managed\n".to_vec();
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         let candidate = v2_config(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             1,
@@ -1352,7 +1461,7 @@ mod tests {
         let path = temp.path().join("fleet/state.json");
         let staging = temp.path().join("pending");
         let asset = b"#!/bin/sh\necho managed\n".to_vec();
-        let manifest = format!("{}  {}\n", sha_hex(&asset), platform_script_name()).into_bytes();
+        let manifest = manifest_for(&asset);
         persist(
             &path,
             &v2_config(
@@ -1390,6 +1499,28 @@ mod tests {
             post_shutdown(&path, &staging, &installer, &verifier).unwrap(),
             StagedInstallOutcome::NoStagedBundle
         );
+        // A binary changed after successful staging is also rejected before the
+        // installer sees it, with the retained configuration still available.
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            stage_outcome(
+                &path,
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                1,
+                &staging,
+                &fetch,
+                &verifier
+            )
+            .unwrap(),
+            StageOutcome::Staged { .. }
+        ));
+        std::fs::write(staging.join(BINARY_FILE), b"tampered").unwrap();
+        assert_eq!(
+            post_shutdown(&path, &staging, &installer, &verifier),
+            Err(ManagedUpdateError::AssetDigestMismatch)
+        );
+        assert_eq!(*installer.installs.borrow(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
@@ -1414,9 +1545,62 @@ mod tests {
             tag: "v9.8.7".to_string(),
             manifest: b"manifest-bytes".to_vec(),
             script: b"script-bytes".to_vec(),
+            binary: b"binary-bytes".to_vec(),
         };
         let rendered = format!("{bundle:?}");
         assert!(!rendered.contains("manifest-bytes"));
         assert!(!rendered.contains("script-bytes"));
+        assert!(!rendered.contains("binary-bytes"));
+    }
+    #[test]
+    fn managed_binary_must_match_the_signed_manifest_before_install() {
+        let script = b"#!/bin/sh\ntrue\n";
+        let binary_name = format!(
+            "git-ai-{}-{}{}",
+            if cfg!(target_os = "macos") {
+                "macos"
+            } else if cfg!(windows) {
+                "windows"
+            } else {
+                "linux"
+            },
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x64"
+            },
+            if cfg!(windows) { ".exe" } else { "" }
+        );
+        let manifest = format!(
+            "{}  {}\n{}  {}\n",
+            sha_hex(script),
+            platform_script_name(),
+            sha_hex(b"expected-binary"),
+            binary_name
+        );
+        struct Fetch {
+            manifest: Vec<u8>,
+            script: Vec<u8>,
+        }
+        impl BundleFetch for Fetch {
+            fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ManagedUpdateError> {
+                Ok(if url.ends_with("SHA256SUMS") {
+                    self.manifest.clone()
+                } else if url.ends_with(platform_script_name()) {
+                    self.script.clone()
+                } else {
+                    b"corrupt-binary".to_vec()
+                })
+            }
+        }
+        let fetch = Fetch {
+            manifest: manifest.as_bytes().to_vec(),
+            script: script.to_vec(),
+        };
+        let auth = auth_for_test("9.8.7", "v9.8.7", &sha_hex(manifest.as_bytes()));
+        assert_eq!(
+            fetch_and_verify_bundle(&auth, "1.6.19", &fetch),
+            Err(ManagedUpdateError::AssetDigestMismatch)
+        );
     }
 }

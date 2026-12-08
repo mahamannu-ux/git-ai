@@ -9716,7 +9716,7 @@ pub(crate) fn daemon_run_pending_self_update() -> DaemonSelfUpdateOutcome {
             chrono::Utc::now(),
             env!("CARGO_PKG_VERSION"),
             &bootstrap,
-            &crate::fleet::UnavailableVerifier,
+            crate::fleet::signed::verifier_for_bootstrap(&bootstrap, chrono::Utc::now()).as_ref(),
             env!("CARGO_PKG_VERSION"),
             &ProductionBundleInstaller,
             &staging_dir,

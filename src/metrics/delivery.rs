@@ -233,6 +233,8 @@ impl From<CredentialKeyringError> for MetricDeliveryRuntimeError {
 #[serde(deny_unknown_fields)]
 struct DeliveryPolicyDocument {
     version: u8,
+    #[serde(default)]
+    machine_id: Option<String>,
     repositories: Vec<DeliveryPolicyEntry>,
 }
 
@@ -248,6 +250,7 @@ struct DeliveryPolicyEntry {
 
 #[derive(Debug, Clone)]
 pub struct DeliveryPolicyCache {
+    machine_id: Option<String>,
     repositories: HashMap<String, DeliveryPolicyEntry>,
 }
 
@@ -259,6 +262,10 @@ pub struct MetricDeliveryHealthBinding {
 }
 
 impl DeliveryPolicyCache {
+    pub fn fleet_machine_id(&self) -> Option<&str> {
+        self.machine_id.as_deref()
+    }
+
     pub fn from_json(raw: &str) -> Result<Self, DeliveryPolicyError> {
         let document: DeliveryPolicyDocument = serde_json::from_str(raw)
             .map_err(|error| DeliveryPolicyError::InvalidDocument(error.to_string()))?;
@@ -266,6 +273,15 @@ impl DeliveryPolicyCache {
             return Err(DeliveryPolicyError::UnsupportedVersion(document.version));
         }
 
+        if document
+            .machine_id
+            .as_ref()
+            .is_some_and(|id| !valid_uuid(id))
+        {
+            return Err(DeliveryPolicyError::InvalidBinding(
+                "machine ID must be a UUID".into(),
+            ));
+        }
         let mut repositories = HashMap::with_capacity(document.repositories.len());
         let mut repository_ids = std::collections::HashSet::new();
         for mut entry in document.repositories {
@@ -309,7 +325,10 @@ impl DeliveryPolicyCache {
                 return Err(DeliveryPolicyError::DuplicateRepository { repository_url });
             }
         }
-        Ok(Self { repositories })
+        Ok(Self {
+            repositories,
+            machine_id: document.machine_id,
+        })
     }
 
     pub fn resolve_event(
@@ -343,7 +362,7 @@ impl DeliveryPolicyCache {
         Ok(binding)
     }
 
-    fn health_bindings(&self) -> Vec<MetricDeliveryHealthBinding> {
+    pub(crate) fn health_bindings(&self) -> Vec<MetricDeliveryHealthBinding> {
         let mut bindings = BTreeMap::new();
         for entry in self.repositories.values() {
             let key = (
@@ -575,6 +594,13 @@ impl MetricDeliveryRuntime {
             return Err(MetricDeliveryRuntimeError::InvalidBinding);
         }
         Ok(bindings.pop().expect("one binding"))
+    }
+
+    pub fn fleet_verifier(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Box<dyn crate::fleet::ConfigurationVerifier> {
+        crate::fleet::signed::verifier_for_bootstrap(&self.policy, now)
     }
 
     pub fn process_fleet_configuration(

@@ -907,7 +907,7 @@ fn refresh_managed_fleet(runtime: &MetricDeliveryRuntime) -> Result<(), GitAiErr
     let context = runtime
         .fleet_api_context()
         .map_err(|error| GitAiError::Generic(error.to_string()))?;
-    let response = context.get("/worker/fleet/configuration")?;
+    let response = context.get("/worker/fleet/configuration?format=dsse-v1")?;
     let now = chrono::Utc::now();
     let outcome = match crate::fleet::classify_configuration_response(
         response.status_code,
@@ -921,7 +921,7 @@ fn refresh_managed_fleet(runtime: &MetricDeliveryRuntime) -> Result<(), GitAiErr
             Some(runtime.process_fleet_configuration(
                 raw,
                 now,
-                &crate::fleet::UnavailableVerifier,
+                runtime.fleet_verifier(now).as_ref(),
                 &path,
             ))
         }
@@ -947,9 +947,9 @@ fn refresh_managed_fleet(runtime: &MetricDeliveryRuntime) -> Result<(), GitAiErr
 /// Best-effort managed exact-release staging after a successful fleet report.
 /// Verifies and stages bytes only, then requests the existing coordinated
 /// `RestartAfterUpdate` path so installation runs after graceful shutdown with
-/// checkpoint draining. Never installs or restarts here. Production still uses
-/// `UnavailableVerifier`, so this performs zero lifecycle side effects until
-/// Task15 supplies the real verifier.
+/// checkpoint draining. Never installs or restarts here. Task15 verifies retained
+/// proofs against the existing pinned trust root;
+/// missing bootstrap machine identity or trust information remains fail closed.
 #[cfg(any(target_os = "macos", windows))]
 fn stage_retained_managed_release_best_effort(
     runtime: &MetricDeliveryRuntime,
@@ -964,7 +964,7 @@ fn stage_retained_managed_release_best_effort(
     };
     let outcome = runtime.stage_retained_managed_release(
         now,
-        &crate::fleet::UnavailableVerifier,
+        runtime.fleet_verifier(now).as_ref(),
         &state_path,
         &crate::fleet::managed_update::ProductionBundleFetch,
         &staging_dir,

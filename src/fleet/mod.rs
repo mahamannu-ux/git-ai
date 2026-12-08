@@ -2,6 +2,7 @@
 
 pub mod cleanup;
 pub mod managed_update;
+pub mod signed;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -452,13 +453,16 @@ pub fn parse_and_validate(
     client_version: &str,
     bootstrap: &dyn BootstrapRepositories,
 ) -> Result<ConfigurationEnvelope, AcknowledgementResult> {
-    if raw.is_empty() || raw.len() > MAX_CONFIGURATION_BYTES {
+    if raw.is_empty() || raw.len() > signed::MAX_SIGNED_CONFIGURATION_BYTES {
         return Err(AcknowledgementResult::RejectedInvalid);
     }
+    let body =
+        signed::configuration_bytes(raw).map_err(|_| AcknowledgementResult::RejectedInvalid)?;
     let envelope: ConfigurationEnvelope =
-        serde_json::from_slice(raw).map_err(|_| AcknowledgementResult::RejectedInvalid)?;
+        serde_json::from_slice(&body).map_err(|_| AcknowledgementResult::RejectedInvalid)?;
     if !matches!(envelope.schema_version(), 1..=3)
         || envelope.epoch() == 0
+        || envelope.epoch() > 9_007_199_254_740_991
         || !valid_uuid(envelope.configuration_id())
         || envelope
             .ring()
@@ -588,6 +592,15 @@ pub fn authorize_desired_release(
     if hex_digest(exact_json.as_bytes()) != retained.digest {
         return Err(ReleaseAuthorizationDenial::DigestMismatch);
     }
+    // A retained previous proof is last-known-good data, not a new rollback command.
+    if signed::is_signed(exact_json.as_bytes())
+        && state.active.as_ref().is_none_or(|active| {
+            active.envelope.configuration_id() != configuration_id
+                || active.envelope.epoch() != epoch
+        })
+    {
+        return Err(ReleaseAuthorizationDenial::NotRetained);
+    }
     let parsed = parse_and_validate(exact_json.as_bytes(), now, client_version, bootstrap)
         .map_err(map_authorization_validation_denial)?;
     if parsed != retained.envelope {
@@ -639,6 +652,29 @@ fn activate_verified(
     candidate: VerifiedConfiguration,
 ) -> Result<AcknowledgementResult, std::io::Error> {
     let current = load_state(state_path)?;
+    let signed_candidate = candidate
+        .exact_json
+        .as_deref()
+        .is_some_and(|raw| signed::is_signed(raw.as_bytes()));
+    if signed_candidate {
+        let highest = [current.active.as_ref(), current.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|c| c.envelope.epoch())
+            .max();
+        if highest.is_some_and(|epoch| candidate.envelope.epoch() < epoch) {
+            return Ok(AcknowledgementResult::RejectedInvalid);
+        }
+        if highest == Some(candidate.envelope.epoch())
+            && current.active.as_ref().is_none_or(|active| {
+                active.envelope.configuration_id() != candidate.envelope.configuration_id()
+                    || active.envelope.epoch() != candidate.envelope.epoch()
+                    || !signed::refresh_is_compatible(&candidate, active)
+            })
+        {
+            return Ok(AcknowledgementResult::RejectedInvalid);
+        }
+    }
     let next = match current.active.as_ref() {
         None => FleetState {
             active: Some(candidate),
@@ -647,7 +683,8 @@ fn activate_verified(
         Some(active)
             if candidate.envelope.epoch() == active.envelope.epoch()
                 && candidate.envelope.configuration_id() == active.envelope.configuration_id()
-                && candidate.digest == active.digest =>
+                && (candidate.digest == active.digest
+                    || (signed_candidate && signed::refresh_is_compatible(&candidate, active))) =>
         {
             FleetState {
                 active: Some(candidate),

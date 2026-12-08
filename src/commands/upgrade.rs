@@ -501,6 +501,32 @@ pub(crate) fn run_install_script(
     tag: &str,
     silent: bool,
 ) -> Result<(), String> {
+    run_install_script_with_binary(script_content, tag, silent, None)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn run_managed_install_script(
+    script_content: &str,
+    tag: &str,
+    binary: &std::path::Path,
+) -> Result<(), String> {
+    let binary = binary
+        .canonicalize()
+        .map_err(|_| "verified local binary unavailable".to_string())?;
+    run_install_script_with_binary(script_content, tag, true, Some(&binary))
+}
+
+fn run_install_script_with_binary(
+    script_content: &str,
+    tag: &str,
+    silent: bool,
+    local_binary: Option<&std::path::Path>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    if local_binary.is_some() {
+        return Err("managed verified-binary installer unavailable".into());
+    }
+
     #[cfg(windows)]
     {
         if let Ok(daemon_config) = crate::daemon::DaemonConfig::from_env_or_default_paths() {
@@ -630,6 +656,9 @@ pub(crate) fn run_install_script(
 
         let mut cmd = Command::new("bash");
         cmd.arg(&script_path_str).env(GIT_AI_RELEASE_ENV, tag);
+        if let Some(binary) = local_binary {
+            cmd.env("GIT_AI_LOCAL_BINARY", binary);
+        }
 
         if silent {
             cmd.env(GIT_AI_DAEMON_UPGRADE_ENV, "1");
