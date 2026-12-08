@@ -860,7 +860,7 @@ fn flush_pending_metrics_for_current_config(
                 tracing::warn!(%error, "telemetry: failed to report counts-only delivery health");
             }
             #[cfg(any(target_os = "macos", windows))]
-            if managed_fleet_refresh_is_due(current_unix_ts())
+            if managed_fleet_refresh_is_due(&LAST_MANAGED_FLEET_REFRESH_AT, current_unix_ts())
                 && let Err(error) = refresh_managed_fleet(&runtime)
             {
                 tracing::warn!(%error, "telemetry: managed fleet refresh unavailable");
@@ -889,13 +889,12 @@ fn flush_pending_metrics_for_current_config(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn managed_fleet_refresh_is_due(now: u64) -> bool {
-    let previous = LAST_MANAGED_FLEET_REFRESH_AT.load(Ordering::Relaxed);
+fn managed_fleet_refresh_is_due(last: &AtomicU64, now: u64) -> bool {
+    let previous = last.load(Ordering::Relaxed);
     if now.saturating_sub(previous) < CLIENT_DELIVERY_HEALTH_REPORT_INTERVAL_SECS {
         return false;
     }
-    LAST_MANAGED_FLEET_REFRESH_AT
-        .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
+    last.compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
 }
 
@@ -908,6 +907,16 @@ fn refresh_managed_fleet(runtime: &MetricDeliveryRuntime) -> Result<(), GitAiErr
         .fleet_api_context()
         .map_err(|error| GitAiError::Generic(error.to_string()))?;
     let response = context.get("/worker/fleet/configuration?format=dsse-v1")?;
+    if response.status_code == 503 {
+        // Expected on stacks without signing. Preserve retained state, avoid
+        // downstream report/staging errors and keep the normal poll throttle.
+        // Never log the server's body or a variable error message here.
+        tracing::debug!(
+            reason = "fleet_configuration_unavailable",
+            "managed fleet poll deferred"
+        );
+        return Ok(());
+    }
     let now = chrono::Utc::now();
     let outcome = match crate::fleet::classify_configuration_response(
         response.status_code,
@@ -2145,6 +2154,73 @@ impl SentryClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn task9f4a_signing_503_is_quiet_and_keeps_normal_poll_backoff() {
+        use crate::metrics::delivery::{DeliveryPolicyCache, MachineCredentialKeyring};
+        use std::io::Write;
+        #[derive(Clone)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Log(writer.clone()))
+            .finish();
+        let _logs = tracing::subscriber::set_default(subscriber);
+        let mut server = mockito::Server::new();
+        let unavailable = server
+            .mock("GET", "/worker/fleet/configuration?format=dsse-v1")
+            .with_status(503)
+            .with_body("synthetic-private-server-detail-never-log")
+            .expect(2)
+            .create();
+        let policy = DeliveryPolicyCache::from_json(
+            &serde_json::json!({
+                "version": 1, "repositories": [{
+                    "repository_url": "https://github.com/example/task9f4a",
+                    "tenant_id": "11111111-1111-4111-8111-111111111111",
+                    "api_base_url": server.url(), "credential_key_id": "ABCDEFGHIJKLMNOP"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let keyring = MachineCredentialKeyring::from_json(
+            &serde_json::json!({
+                "version":1, "credentials":[machine_token("ABCDEFGHIJKLMNOP", 'A')]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let runtime = MetricDeliveryRuntime::new(policy, keyring);
+        let last = AtomicU64::new(0);
+        for now in [1000, 1001, 1059, 1060] {
+            if managed_fleet_refresh_is_due(&last, now) {
+                // No reporting, database, staging or retry loop after this 503.
+                refresh_managed_fleet(&runtime).unwrap();
+            }
+        }
+        unavailable.assert();
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(logs.matches("fleet_configuration_unavailable").count(), 2);
+        assert!(!logs.contains("WARN"));
+        assert!(!logs.contains("synthetic-private-server-detail"));
+        assert_eq!(last.load(Ordering::Relaxed), 1060);
+    }
+
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
