@@ -25,3 +25,81 @@ For complete offboarding, MDM runs `mdm/macos/cleanup-endpoint.sh --dry-run --us
 The first founder Intel Mac run is recorded in [IT_T20H01_EVIDENCE.md](IT_T20H01_EVIDENCE.md). Root cleanup from the main console reported the guest credential as `locked` after removing hooks, Numbat and security state; it returned nonzero and retained the guest bootstrap file. Running `git-ai fleet cleanup --apply` from the guest's console session deleted the credential and bootstrap file. Unattended MDM cleanup with a locked guest Keychain still needs its own Task9 check.
 
 The Endpoint's hourly status records report Numbat version, configured managed hooks, active bundle digest and lease, and the last local file-write time. A hook is marked wired only when Numbat's managed `hook status` reports `installed`. The effective agent view remains `unavailable` in phase 1 and is checked by hand. `local_record` is `ok` after the tail commits a well-formed Numbat record timestamped after hook installation within 24 hours; it is `failed` when recent lines were rejected and no such valid record exists, otherwise `unavailable`. `forwarder_ack` is `ok` after a recent valid 2xx response for an upload holding Numbat-derived records; a terminal refusal or a Numbat queue row older than 24 hours makes it `failed`, otherwise it is `unavailable`. The queue retains only timestamps and a refusal code for these checks. Monitor evidence does not prove prevention.
+
+## Explicit signing preparation wrapper
+
+`prepare-package.sh` reuses this packager and its unchanged installer scripts,
+package identifier (`com.git-ai.git-ai`), empty payload and trust-document layout.
+It requires an explicit mode; `build-pkg.sh` callers retain their existing
+unsigned/release behavior. Nothing here installs a package or runs the Endpoint.
+
+```sh
+packaging/macos/prepare-package.sh \
+  --signing-mode adhoc \
+  --binary /path/to/git-ai \
+  --numbat-dir /path/to/numbat_v0.2.0-trackai.1_darwin_amd64 \
+  --trust-dir /path/to/public-trust \
+  --arch x64 --version 1.6.19 \
+  --output /path/to/trackai-endpoint-macos-x64-adhoc.pkg
+```
+
+Use `arm64` with matching thin arm64 binaries and a `numbat_*_darwin_arm64`
+directory. Both modes validate the original Numbat checksum, copy inputs into
+owned temporary staging, sign **both** staged Mach-O executables with hardened
+runtime, verify signatures/runtime flags, and inspect the actual PKG archive.
+Input binaries, notices and public trust documents are not modified. Identifiers
+are stable across both modes: `com.trackai.endpoint.git-ai` and
+`com.trackai.endpoint.numbat`. No entitlements are added.
+
+| Mode / option | Artifact and fixed `package_status` |
+|---|---|
+| `--signing-mode adhoc` | Unsigned installer containing ad-hoc hardened-runtime executables; `adhoc_hardened_unsigned_installer`. No secure timestamp/notary request, certificate, installer signing or Gatekeeper claim. Ambient Apple identity/Keychain settings are ignored. |
+| `--signing-mode developer-id` | Developer ID Application signing of both executables with secure timestamps, plus Developer ID Installer signing; `developer_id_not_notarized`. Reports `notarization=not_run`; not ready for production distribution. |
+| Developer ID plus `--notarize --notary-profile NAME` | Requires an explicitly accepted notary result, ticket staple/validation, installer signature inspection and Gatekeeper installer/component assessments; `developer_id_notarized` only after all checks pass. |
+
+Developer ID mode requires caller-supplied, preexisting
+`APPLE_DEVELOPER_ID_APPLICATION_IDENTITY` and
+`APPLE_DEVELOPER_ID_INSTALLER_IDENTITY`. An explicit `APPLE_APPLICATION_KEYCHAIN`
+selects the application signing Keychain; optional `APPLE_INSTALLER_KEYCHAIN`
+selects the installer signing Keychain. These are selectors only. The script
+does not enumerate identities, import certificates or create a notary profile.
+Notarization uses only the preexisting `--notary-profile` selector, never a
+password/API credential. Ad-hoc mode rejects notarization/profile arguments
+before signing. Developer ID mode without `--notarize` makes no submission.
+Real Developer ID/notary/Gatekeeper acceptance is a separate founder-run gate.
+
+Output must be a new `.pkg` path outside the input directories and packaging
+staging area. Existing files, symlinks and directories are rejected; paths with
+spaces are supported. Publication is atomic and never overwrites another result.
+Temporary directories are uniquely owned and removed after success/failure.
+Do not use shell tracing with signing commands. Tool/certificate/account output
+is suppressed; the wrapper emits fixed status/error tokens, signing mode,
+architecture, actual notarization state and SHA-256 values only. Exit 0 means the
+selected artifact checks passed; exit 2 means argument/output validation failed;
+other nonzero exits mean a build/tool/inspection step failed. Failures publish
+no artifact and print no `package_status` success line.
+
+`source_git_ai_sha256` and `source_numbat_sha256` identify the pre-sign staged
+inputs (the GitAI input may already carry a signature); `packaged_git_ai_sha256` and `packaged_numbat_sha256` identify signed
+archive contents. `artifact_sha256` identifies the final PKG (after stapling when
+requested). Explicit modes also include `SOURCE-SHA256SUMS` and
+`COMPONENT-SHA256SUMS` under Scripts. Existing `SHA256SUMS` still carries the
+packaged Numbat digest required by postinstall, and `PROVENANCE.txt` retains its
+unsigned reproducibility digest and all original notices. The internal
+`--component-signing-mode` packager argument is for the wrapper; use the wrapper
+for its validation, notarization, safe publication and status interface.
+
+Run non-installing focused checks with:
+
+```sh
+/bin/bash -n packaging/macos/build-pkg.sh packaging/macos/prepare-package.sh
+python3 packaging/tests/task9f4b_signing_test.py
+```
+
+Control-flow/Developer ID/notary tests use stub tools and synthetic selectors.
+The native test uses real Apple tools and a tiny disposable C Mach-O fixture;
+it creates/expands a PKG, verifies runtime signatures and rejects binary tampering.
+It never installs or executes a packaged binary. This proves the packaging
+pipeline only. Real Endpoint runtime/TCC/Keychain/reboot/agent behavior on both
+Macs, signed-to-signed no-prompt updates, and production distribution remain
+separate lead-owned gates.
