@@ -1,4 +1,4 @@
-# Task9f4a Endpoint trust wiring handoff
+# Task9f4 — fleet trust and package preparation handoff
 
 Branch `task/Task9f4a-fleet-trust-gitai`, base fork `origin/main` at
 `d846885b0c0381355b0fc4c8f67886ed98d00b2c`. Companion TrackAI branch:
@@ -8,7 +8,7 @@ Branch `task/Task9f4a-fleet-trust-gitai`, base fork `origin/main` at
 
 | Item | Status |
 |---|---|
-| Task15 fleet/release verification, retained proof and replay rules | 🟡 implemented; native/independent review pending |
+| Task15 fleet/release verification, retained proof and replay rules | 🟡 implemented; Claude review passed; native gate pending |
 | Focused fleet tests | ✅ 44 passed with Rust 1.93/default features |
 | Delivery/bootstrap regression tests | ✅ 12 passed |
 | Existing live-KMS public fixtures | ✅ 2 passed: actual Rust encoding/low-S compatibility |
@@ -112,19 +112,19 @@ logs stay in `target/task9f4a-full-gate/`. It reports each gate and the final
 | Gate | Status | Blocks |
 |---|---|---|
 | Full Cargo + separate diagnostics | ⬜ founder run | GitAI code merge |
-| Claude/Task20 signing/trust/fleet review | ⬜ independent review | Both code merges |
+| Claude/Task20 signing/trust/fleet review | ✅ approved 2026-12-08; should-fixes implemented | Both code merges |
 | IT-M9-01 native negative cases + KMS | 🟡 real unit negatives pass; native pending | Managed-update claim |
 | Intel signed-config N → N−1 → N | ⬜ eligible releases/artifact preview first | 4a native checkpoint and ring rollout |
 
 No new integration ID; IT-M9-01 is updated in the companion TrackAI registry.
-Packaging helper proceeds independently. Review may start while the founder
-runs the full suite. Release publication and native installation wait for the
+The reviewed packaging helper is now integrated into this branch. One full
+Cargo gate covers the combined candidate; one GitAI PR will include both units. Release publication and native installation wait for the
 review checkpoint and a concrete founder-approved artifact plan.
 
 ## Integration notes
 
-Merge dependency: companion server transport/proof producer, then Endpoint
-consumer (separate reviewed PRs, merge commits). Record exact merge SHAs before
+Merge dependency: companion TrackAI server transport/proof producer, then this
+combined GitAI consumer/package branch (separate repos/PRs, merge commits). Record exact merge SHAs before
 building candidate native releases. Preserve accepted 9f3 docs when merging
 its separate evidence branch. Do not describe manual package swapping as a
 managed update or infer a production pin from debug fixture acceptance.
@@ -135,3 +135,35 @@ Budget: Endpoint 0.20–0.35× T6 plus server 0.15–0.25× T6. Precise actual
 T6/time unavailable. Cross-language proof persistence, renewable references,
 release/operator separation and transitive binary integrity were the main
 implementation work. Founder/native gates and review remain separate.
+
+## Reviewed combined candidate (2026-12-08)
+
+Claude Lead approved original 4a (`47aec50d5`, server `5c93a09`) after the full
+Cargo gate, and packaging 4b (`98698f2dff1a86d1481c8c3fe3bd8f9d672ac0d7`)
+without findings. The lead addressed both nonblocking 4a should-fixes before
+testing: the server returns a stable `FLEET_SIGNING_UNAVAILABLE` 503 problem;
+the client exits quietly on 503 with debug reason
+`fleet_configuration_unavailable`, no report/staging attempt and unchanged
+60-second throttling. The real HTTP regression test passes and confirms two
+requests at the expected times, no warning and no response-body disclosure.
+Follow-up source commit: `526149fbe`.
+
+The reviewed 4b commit is merged locally into this branch with no conflicts;
+the helper's original branch remains untouched. This branch now also contains
+`prepare-package.sh`, its narrowly scoped `build-pkg.sh` integration, README,
+16 package tests and the helper handoff. See `docs/task9f4b-package-prep-handoff.md`
+for those interfaces and original native-fixture evidence. Statements above
+about no packaging changes describe the 4a-only implementation, not this
+combined candidate. The merge does not add changes to the reviewed package code.
+
+Use one GitAI PR for the combined reviewed units, rather than rerunning the
+full Cargo gate for separate package and fleet merges. The ignored founder
+helper now also runs the package shell syntax/test checks and five standalone
+packaging contract tests before the full Rust suite and separate diagnostics.
+The helper verifies the exact combined candidate and clean tracked state.
+
+Ad-hoc runtime signatures change identity between builds: Keychain and privacy
+prompts on those updates remain expected and must not be recorded as a product
+failure. Real signed-to-signed no-prompt acceptance waits for Developer ID.
+Full Cargo, real Endpoint runtime lifecycle, Mini/TCC and native managed cycle
+remain pending; this local merge creates no installation or live authority.
