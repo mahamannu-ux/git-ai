@@ -1,5 +1,189 @@
+# TrackAI managed installer: verified-local-v1
+param(
+    [string]$VerifiedBinaryPath = '',
+    [string]$VerifiedBinarySha256 = '',
+    [uint32]$WaitForProcessId = 0,
+    [string]$ManagedResultPath = ''
+)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+function Undo-ManagedInstall {
+    param([Parameter(Mandatory = $true)][object[]]$Transaction)
+    # Restore in reverse order. Backups survive if restoration itself fails.
+    for ($index = $Transaction.Count - 1; $index -ge 0; $index--) {
+        $entry = $Transaction[$index]
+        [IO.File]::Replace($entry.Backup, $entry.Destination, $null)
+    }
+}
+
+function Replace-ManagedFile {
+    param([string]$Source, [string]$Destination, [string]$Backup)
+    [IO.File]::Replace($Source, $Destination, $Backup)
+}
+
+function Install-VerifiedLocalBinary {
+    param(
+        [Parameter(Mandatory = $true)][string]$BinaryPath,
+        [Parameter(Mandatory = $true)][string]$Sha256,
+        [Parameter(Mandatory = $true)][string]$InstallDirectory
+    )
+    if ($Sha256 -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'managed_invalid_digest' }
+    $workDirectory = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($BinaryPath))
+    $destinations = @((Join-Path $InstallDirectory 'git-ai.exe'))
+    $shim = Join-Path $InstallDirectory 'git.exe'
+    if ([IO.File]::Exists($shim)) { $destinations += $shim }
+    $locks = @()
+    $candidates = @()
+    $transaction = @()
+    try {
+        # Lock the source against writes/deletion through verification AND copy.
+        # A second pathname lookup after hashing would reopen a tampering window.
+        $source = [IO.File]::Open($BinaryPath, 'Open', 'Read', 'Read')
+        try {
+            if ($source.Length -eq 0 -or $source.Length -gt 512MB) { throw 'managed_invalid_binary_size' }
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try { $actual = [BitConverter]::ToString($hash.ComputeHash($source)).Replace('-', '') }
+            finally { $hash.Dispose() }
+            if ($source.Length -eq 0 -or $actual -ine $Sha256) { throw 'managed_digest_mismatch' }
+            foreach ($destination in $destinations) {
+                # Fail before replacing anything when either existing binary is busy.
+                $locks += [IO.File]::Open($destination, 'Open', 'ReadWrite', 'None')
+                $candidate = Join-Path $workDirectory ([guid]::NewGuid().ToString('N') + '.candidate')
+                $candidates += $candidate
+                $copy = [IO.File]::Open($candidate, 'CreateNew', 'Write', 'None')
+                try { $source.Position = 0; $source.CopyTo($copy); $copy.Flush($true) }
+                finally { $copy.Dispose() }
+            }
+        } finally { $source.Dispose() }
+        foreach ($handle in $locks) { $handle.Dispose() }
+        $locks = @()
+        for ($index = 0; $index -lt $destinations.Count; $index++) {
+            $backup = Join-Path $workDirectory ([guid]::NewGuid().ToString('N') + '.backup')
+            Replace-ManagedFile -Source $candidates[$index] -Destination $destinations[$index] -Backup $backup
+            $transaction += [pscustomobject]@{ Destination=$destinations[$index]; Backup=$backup }
+        }
+        # Keep rollback material until the caller verifies daemon restart.
+        return $transaction
+    } catch {
+        $failure = $_
+        if ($transaction.Count) {
+            try { Undo-ManagedInstall -Transaction $transaction }
+            catch { $failure.Exception.Data['ManagedRollbackRequired'] = $true }
+        }
+        throw $failure
+    } finally {
+        foreach ($handle in $locks) { $handle.Dispose() }
+        foreach ($candidate in $candidates) {
+            try { if ([IO.File]::Exists($candidate)) { [IO.File]::Delete($candidate) } } catch { }
+        }
+    }
+}
+
+function Assert-ManagedPrivateDirectory {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+    $item = Get-Item -LiteralPath $Directory -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'managed_reparse_directory' }
+    $acl = Get-Acl -LiteralPath $Directory
+    $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $allowed = @($userSid, 'S-1-5-18')
+    if (-not $acl.AreAccessRulesProtected) { throw 'managed_inherited_acl' }
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed) { throw 'managed_wrong_owner' }
+    $writeRights = [Security.AccessControl.FileSystemRights]::Write -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    $userHasFullControl = $false
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and
+            ($rule.FileSystemRights -band $writeRights) -ne 0 -and
+            $rule.IdentityReference.Value -notin $allowed) { throw 'managed_unsafe_acl' }
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -eq $userSid -and
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq
+                [Security.AccessControl.FileSystemRights]::FullControl) { $userHasFullControl = $true }
+    }
+    if (-not $userHasFullControl) { throw 'managed_missing_user_acl' }
+}
+
+function Start-ManagedDaemon {
+    param([Parameter(Mandatory = $true)][string]$Executable)
+    try {
+        & $Executable bg start *> $null
+        return $LASTEXITCODE -eq 0
+    } catch { return $false }
+}
+
+function Invoke-ManagedLocalInstall {
+    param(
+        [string]$JobDirectory = $PSScriptRoot,
+        [string]$InstallDirectory = (Join-Path $HOME '.git-ai\bin')
+    )
+    $transaction = @()
+    $daemonExe = Join-Path $installDirectory 'git-ai.exe'
+    $resultValidated = $false
+    try {
+        if (-not $VerifiedBinaryPath -or -not $ManagedResultPath -or -not $WaitForProcessId -or
+            $VerifiedBinarySha256 -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'managed_invalid_arguments' }
+        foreach ($path in @($VerifiedBinaryPath, $ManagedResultPath)) {
+            if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($path)) -ine $jobDirectory) { throw 'managed_wrong_directory' }
+        }
+        Assert-ManagedPrivateDirectory -Directory $jobDirectory
+        $resultValidated = $true
+        # Retain the process handle so PID reuse cannot authorize another wait.
+        $parent = Get-Process -Id $WaitForProcessId -ErrorAction Stop
+        try {
+            $null = $parent.Handle
+            [IO.File]::WriteAllText($ManagedResultPath, 'ready')
+            if (-not $parent.WaitForExit(120000)) { throw 'managed_parent_timeout' }
+        } finally { $parent.Dispose() }
+        $transaction = @(Install-VerifiedLocalBinary -BinaryPath $VerifiedBinaryPath `
+            -Sha256 $VerifiedBinarySha256 -InstallDirectory $installDirectory)
+        if (-not (Start-ManagedDaemon -Executable $daemonExe)) { throw 'managed_restart_failed' }
+    } catch {
+        $outcome = 'failed_preserved'
+        if ($_.Exception.Data.Contains('ManagedRollbackRequired')) { $outcome = 'failed_rollback_required' }
+        if ($transaction.Count) {
+            try { Undo-ManagedInstall -Transaction $transaction }
+            catch { $outcome = 'failed_rollback_required' }
+        }
+        # No download, nonce exchange, login, profile rewrite or hook mutation.
+        if ($resultValidated) {
+            if ($outcome -eq 'failed_preserved') {
+                if (-not (Start-ManagedDaemon -Executable $daemonExe)) { $outcome = 'failed_restart' }
+            }
+            if ($outcome -ne 'failed_rollback_required') {
+                # Repeated busy-file retries must not retain a full binary per
+                # attempt. Keep payload/backups only if restoration needs help.
+                try { [IO.File]::Delete($VerifiedBinaryPath) } catch { }
+                try { [IO.File]::Delete((Join-Path $jobDirectory 'install.ps1')) } catch { }
+            }
+            [IO.File]::WriteAllText($ManagedResultPath, $outcome)
+        }
+        return 1
+    }
+    # Commit precedes reporting: a receipt-write error after a healthy restart
+    # must not try to replace the now-running binary or produce mixed versions.
+    # Exit 2 leaves the receipt unavailable/pending, not a claimed success.
+    try { [IO.File]::Delete($VerifiedBinaryPath) } catch { }
+    try { [IO.File]::Delete((Join-Path $jobDirectory 'install.ps1')) } catch { }
+    try { [IO.File]::WriteAllText($ManagedResultPath, 'installed') }
+    catch { return 2 }
+    foreach ($entry in $transaction) {
+        try { [IO.File]::Delete($entry.Backup) } catch { }
+    }
+    return 0
+}
+
+# Managed execution exits before all legacy download/login/profile code.
+# The only accepted source is the already verified, independently retained file.
+if ($PSBoundParameters.ContainsKey('VerifiedBinaryPath') -or
+    $PSBoundParameters.ContainsKey('VerifiedBinarySha256') -or
+    $PSBoundParameters.ContainsKey('WaitForProcessId') -or
+    $PSBoundParameters.ContainsKey('ManagedResultPath')) {
+    exit (Invoke-ManagedLocalInstall)
+}
 
 function Start-DaemonIfRequested {
     if ($env:GIT_AI_RESTART_DAEMON_AFTER_INSTALL -ne '1') {

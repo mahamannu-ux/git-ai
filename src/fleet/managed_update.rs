@@ -26,9 +26,10 @@
 //! after shutdown. Script AND component binary are pinned by the release manifest;
 //! the installer consumes the verified local binary without a second download.
 //! This updates the GitAI component, not the root-owned combined Endpoint PKG.
-//! Windows' detached installer stays unavailable for this verified-file handoff
-//! until Task9g supplies acknowledged ownership/lifetime. Native platform claims
-//! still require founder gates; test fake installers are engineering evidence.
+//! Windows acknowledges an independently retained private copy before the
+//! parent exits to release its executable lock. This reports HandedOff, not
+//! Installed; the child owns installation, recovery and restart. Native platform
+//! claims still require founder gates; fake installers are engineering evidence.
 
 use super::{
     BootstrapRepositories, ConfigurationVerifier, DesiredReleaseAuthorization,
@@ -128,6 +129,7 @@ pub enum StageOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StagedInstallOutcome {
     Installed { version: String, tag: String },
+    HandedOff { version: String, tag: String },
     NoStagedBundle,
 }
 
@@ -137,6 +139,12 @@ pub trait BundleFetch {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ManagedUpdateError>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleInstallOutcome {
+    Installed,
+    HandedOff,
+}
+
 /// Installer side effects for post-shutdown installation.
 pub trait BundleInstall {
     fn run_installer(
@@ -144,7 +152,8 @@ pub trait BundleInstall {
         script: &str,
         tag: &str,
         binary_path: &Path,
-    ) -> Result<(), ManagedUpdateError>;
+        binary_sha256: &str,
+    ) -> Result<BundleInstallOutcome, ManagedUpdateError>;
 }
 
 /// Production fetcher: direct HTTPS fetch.
@@ -183,18 +192,24 @@ impl BundleInstall for ProductionBundleInstaller {
         script: &str,
         tag: &str,
         binary_path: &Path,
-    ) -> Result<(), ManagedUpdateError> {
+        binary_sha256: &str,
+    ) -> Result<BundleInstallOutcome, ManagedUpdateError> {
         #[cfg(windows)]
         {
-            // The existing Windows runner detaches; it cannot safely consume a
-            // staging file that is cleared on return. Task9g must supply a
-            // synchronous/acknowledged handoff before this route is supported.
-            let _ = (script, tag, binary_path);
-            Err(ManagedUpdateError::InstallerUnavailable)
+            let _ = tag;
+            crate::commands::upgrade::hand_off_managed_windows_install(
+                script,
+                binary_path,
+                binary_sha256,
+            )
+            .map(|_| BundleInstallOutcome::HandedOff)
+            .map_err(|_| ManagedUpdateError::InstallFailed)
         }
         #[cfg(not(windows))]
         {
+            let _ = binary_sha256;
             crate::commands::upgrade::run_managed_install_script(script, tag, binary_path)
+                .map(|_| BundleInstallOutcome::Installed)
                 .map_err(|_| ManagedUpdateError::InstallFailed)
         }
     }
@@ -319,6 +334,7 @@ pub fn staging_dir_for_home(home: &Path) -> PathBuf {
     home.join(".git-ai").join(PENDING_UPDATE_REL)
 }
 
+#[cfg(not(windows))]
 fn write_staged_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), ManagedUpdateError> {
     std::fs::create_dir_all(dir).map_err(|_| ManagedUpdateError::StageFailed)?;
     let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
@@ -326,6 +342,31 @@ fn write_staged_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Managed
     std::fs::rename(&temporary, dir.join(name)).map_err(|_| {
         let _ = std::fs::remove_file(&temporary);
         ManagedUpdateError::StageFailed
+    })
+}
+
+#[cfg(windows)]
+fn write_staged_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), ManagedUpdateError> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|_| ManagedUpdateError::StageFailed)?;
+    let temporary = dir.join(format!(".{name}.{:032x}.tmp", rand::random::<u128>()));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|_| ManagedUpdateError::StageFailed)?;
+        file.write_all(bytes)
+            .map_err(|_| ManagedUpdateError::StageFailed)?;
+        file.sync_all()
+            .map_err(|_| ManagedUpdateError::StageFailed)?;
+        // Reuse the fleet's atomic Windows replacement; std::fs::rename cannot
+        // replace an existing destination there during a later staging cycle.
+        super::atomic_replace(&temporary, &dir.join(name))
+            .map_err(|_| ManagedUpdateError::StageFailed)
+    })();
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
     })
 }
 
@@ -431,6 +472,9 @@ pub fn stage_verified_bundle(
     {
         return Err(ManagedUpdateError::UnexpectedTagOrUrl);
     }
+    #[cfg(windows)]
+    crate::commands::upgrade::prepare_windows_update_directory(staging_dir)
+        .map_err(|_| ManagedUpdateError::StageFailed)?;
     write_staged_file(staging_dir, TAG_FILE, bundle.tag.as_bytes())?;
     write_staged_file(staging_dir, VERSION_FILE, bundle.version.as_bytes())?;
     write_staged_file(
@@ -670,11 +714,21 @@ fn install_staged_files(
     let binary = read_staged_file(staging_dir, BINARY_FILE, MAX_STAGED_BINARY_BYTES)?;
     crate::commands::upgrade::verify_sha256(&binary, expected_binary)
         .map_err(|_| ManagedUpdateError::AssetDigestMismatch)?;
-    installer.run_installer(script_str, tag, &staging_dir.join(BINARY_FILE))?;
-    Ok(StagedInstallOutcome::Installed {
-        version,
-        tag: tag.to_string(),
-    })
+    match installer.run_installer(
+        script_str,
+        tag,
+        &staging_dir.join(BINARY_FILE),
+        expected_binary,
+    )? {
+        BundleInstallOutcome::Installed => Ok(StagedInstallOutcome::Installed {
+            version,
+            tag: tag.to_string(),
+        }),
+        BundleInstallOutcome::HandedOff => Ok(StagedInstallOutcome::HandedOff {
+            version,
+            tag: tag.to_string(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -740,15 +794,21 @@ mod tests {
             script: &str,
             tag: &str,
             binary_path: &Path,
-        ) -> Result<(), ManagedUpdateError> {
+            binary_sha256: &str,
+        ) -> Result<BundleInstallOutcome, ManagedUpdateError> {
             assert!(!script.is_empty());
             assert!(!std::fs::read(binary_path).unwrap().is_empty());
+            crate::commands::upgrade::verify_sha256(
+                &std::fs::read(binary_path).unwrap(),
+                binary_sha256,
+            )
+            .unwrap();
             *self.install_tag.borrow_mut() = Some(tag.to_string());
             *self.installs.borrow_mut() += 1;
             if self.fail {
                 return Err(ManagedUpdateError::InstallFailed);
             }
-            Ok(())
+            Ok(BundleInstallOutcome::Installed)
         }
     }
 
@@ -1091,6 +1151,69 @@ mod tests {
             StagedInstallOutcome::NoStagedBundle
         );
         assert_eq!(*installer.installs.borrow(), 1);
+    }
+
+    #[test]
+    fn acknowledged_handoff_survives_bundle_cleanup_without_claiming_installation() {
+        struct AcknowledgedHandoff(PathBuf);
+        impl BundleInstall for AcknowledgedHandoff {
+            fn run_installer(
+                &self,
+                _script: &str,
+                _tag: &str,
+                binary_path: &Path,
+                binary_sha256: &str,
+            ) -> Result<BundleInstallOutcome, ManagedUpdateError> {
+                let bytes = std::fs::read(binary_path).unwrap();
+                crate::commands::upgrade::verify_sha256(&bytes, binary_sha256).unwrap();
+                std::fs::create_dir_all(self.0.parent().unwrap()).unwrap();
+                std::fs::write(&self.0, bytes).unwrap();
+                Ok(BundleInstallOutcome::HandedOff)
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fleet/state.json");
+        let staging = temp.path().join("pending");
+        let asset = b"synthetic signed release bytes".to_vec();
+        let manifest = manifest_for(&asset);
+        let candidate = v2_config(
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            1,
+            "9.8.7",
+            "v9.8.7",
+            &sha_hex(&manifest),
+        );
+        persist(&path, &candidate);
+        let original_state = std::fs::read(&path).unwrap();
+        let fetch = FakeFetch::success(manifest, asset.clone());
+        let verifier = Verifier(VerificationResult::Verified);
+        stage_outcome(
+            &path,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            1,
+            &staging,
+            &fetch,
+            &verifier,
+        )
+        .unwrap();
+        let retained = staging.join("handoff-fixture/binary.exe");
+        assert!(!retained.exists());
+        let installer = AcknowledgedHandoff(retained.clone());
+        assert_eq!(
+            post_shutdown(&path, &staging, &installer, &verifier).unwrap(),
+            StagedInstallOutcome::HandedOff {
+                version: "9.8.7".into(),
+                tag: "v9.8.7".into()
+            }
+        );
+        assert!(!staging.join(BINARY_FILE).exists());
+        assert_eq!(std::fs::read(&retained).unwrap(), asset);
+        assert_eq!(std::fs::read(&path).unwrap(), original_state);
+        assert_eq!(
+            post_shutdown(&path, &staging, &installer, &verifier).unwrap(),
+            StagedInstallOutcome::NoStagedBundle
+        );
+        assert!(retained.exists());
     }
 
     #[test]

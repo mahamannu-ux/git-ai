@@ -1,0 +1,146 @@
+--- a/src/fleet/managed_update.rs
++++ b/src/fleet/managed_update.rs
+@@ -128,6 +128,7 @@
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum StagedInstallOutcome {
+     Installed { version: String, tag: String },
++    HandedOff { version: String, tag: String },
+     NoStagedBundle,
+ }
+ 
+@@ -135,6 +136,12 @@
+ /// construction: this trait exposes only fetching.
+ pub trait BundleFetch {
+     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ManagedUpdateError>;
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum BundleInstallOutcome {
++    Installed,
++    HandedOff,
+ }
+ 
+ /// Installer side effects for post-shutdown installation.
+@@ -145,7 +152,7 @@
+         tag: &str,
+         binary_path: &Path,
+         binary_sha256: &str,
+-    ) -> Result<(), ManagedUpdateError>;
++    ) -> Result<BundleInstallOutcome, ManagedUpdateError>;
+ }
+ 
+ /// Production fetcher: direct HTTPS fetch.
+@@ -185,19 +192,23 @@
+         tag: &str,
+         binary_path: &Path,
+         binary_sha256: &str,
+-    ) -> Result<(), ManagedUpdateError> {
++    ) -> Result<BundleInstallOutcome, ManagedUpdateError> {
+         #[cfg(windows)]
+         {
+-            // The existing Windows runner detaches; it cannot safely consume a
+-            // staging file that is cleared on return. Task9g must supply a
+-            // synchronous/acknowledged handoff before this route is supported.
+-            let _ = (script, tag, binary_path, binary_sha256);
+-            Err(ManagedUpdateError::InstallerUnavailable)
++            let _ = tag;
++            crate::commands::upgrade::hand_off_managed_windows_install(
++                script,
++                binary_path,
++                binary_sha256,
++            )
++            .map(|_| BundleInstallOutcome::HandedOff)
++            .map_err(|_| ManagedUpdateError::InstallFailed)
+         }
+         #[cfg(not(windows))]
+         {
+             let _ = binary_sha256;
+             crate::commands::upgrade::run_managed_install_script(script, tag, binary_path)
++                .map(|_| BundleInstallOutcome::Installed)
+                 .map_err(|_| ManagedUpdateError::InstallFailed)
+         }
+     }
+@@ -702,16 +713,21 @@
+     let binary = read_staged_file(staging_dir, BINARY_FILE, MAX_STAGED_BINARY_BYTES)?;
+     crate::commands::upgrade::verify_sha256(&binary, expected_binary)
+         .map_err(|_| ManagedUpdateError::AssetDigestMismatch)?;
+-    installer.run_installer(
++    match installer.run_installer(
+         script_str,
+         tag,
+         &staging_dir.join(BINARY_FILE),
+         expected_binary,
+-    )?;
+-    Ok(StagedInstallOutcome::Installed {
+-        version,
+-        tag: tag.to_string(),
+-    })
++    )? {
++        BundleInstallOutcome::Installed => Ok(StagedInstallOutcome::Installed {
++            version,
++            tag: tag.to_string(),
++        }),
++        BundleInstallOutcome::HandedOff => Ok(StagedInstallOutcome::HandedOff {
++            version,
++            tag: tag.to_string(),
++        }),
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -778,7 +794,7 @@
+             tag: &str,
+             binary_path: &Path,
+             binary_sha256: &str,
+-        ) -> Result<(), ManagedUpdateError> {
++        ) -> Result<BundleInstallOutcome, ManagedUpdateError> {
+             assert!(!script.is_empty());
+             assert!(!std::fs::read(binary_path).unwrap().is_empty());
+             crate::commands::upgrade::verify_sha256(
+@@ -791,7 +807,7 @@
+             if self.fail {
+                 return Err(ManagedUpdateError::InstallFailed);
+             }
+-            Ok(())
++            Ok(BundleInstallOutcome::Installed)
+         }
+     }
+ 
+--- a/src/daemon.rs
++++ b/src/daemon.rs
+@@ -3152,6 +3152,7 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum DaemonSelfUpdateOutcome {
+     Installed,
++    HandedOff,
+     NoUpdate,
+     Failed,
+ }
+@@ -9729,6 +9730,14 @@
+                 );
+                 return DaemonSelfUpdateOutcome::Installed;
+             }
++            Ok(StagedInstallOutcome::HandedOff { version, tag }) => {
++                tracing::info!(
++                    version = version.as_str(),
++                    tag = tag.as_str(),
++                    "self-update: managed installation handed off; completion pending"
++                );
++                return DaemonSelfUpdateOutcome::HandedOff;
++            }
+             Ok(StagedInstallOutcome::NoStagedBundle) => {}
+             Err(error) => {
+                 tracing::warn!(%error, "self-update: managed release installation failed");
+--- a/src/commands/daemon.rs
++++ b/src/commands/daemon.rs
+@@ -255,6 +255,10 @@
+                     {
+                         ensure_daemon_running(Duration::from_secs(5)).map(|_| ())?;
+                     }
++                }
++                crate::daemon::DaemonSelfUpdateOutcome::HandedOff => {
++                    // The acknowledged child waits for this process to exit,
++                    // then owns installation, recovery and daemon restart.
+                 }
+                 crate::daemon::DaemonSelfUpdateOutcome::NoUpdate
+                 | crate::daemon::DaemonSelfUpdateOutcome::Failed => {

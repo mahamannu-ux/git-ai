@@ -256,6 +256,10 @@ fn handle_run(args: &[String]) -> Result<(), String> {
                         ensure_daemon_running(Duration::from_secs(5)).map(|_| ())?;
                     }
                 }
+                crate::daemon::DaemonSelfUpdateOutcome::HandedOff => {
+                    // The acknowledged child waits for this process to exit,
+                    // then owns installation, recovery and daemon restart.
+                }
                 crate::daemon::DaemonSelfUpdateOutcome::NoUpdate
                 | crate::daemon::DaemonSelfUpdateOutcome::Failed => {
                     ensure_daemon_running(Duration::from_secs(5)).map(|_| ())?;

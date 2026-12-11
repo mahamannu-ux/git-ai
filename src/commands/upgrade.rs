@@ -11,6 +11,117 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+mod task14w_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_private_directory_acl_is_protected_before_handoff() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("private O'Brien 日本");
+        prepare_windows_update_directory(&directory).unwrap();
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/windows_managed_installer.ps1");
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(script)
+            .arg("-FixtureRoot")
+            .arg(temp.path())
+            .arg("-VerifyPrivateDirectory")
+            .arg(&directory)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "private Windows staging ACL fixture failed"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("windows_private_directory=passed")
+        );
+    }
+
+    #[test]
+    fn legacy_windows_script_cannot_fall_through_to_a_download() {
+        assert!(!supports_managed_windows_install(
+            "$ErrorActionPreference = 'Stop'\n"
+        ));
+        assert!(supports_managed_windows_install(include_str!(
+            "../../install.ps1"
+        )));
+    }
+
+    #[test]
+    fn changed_binary_is_refused_before_handoff() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("binary.exe");
+        fs::write(&binary, b"synthetic authorized bytes").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"synthetic authorized bytes"));
+        assert_eq!(
+            read_verified_managed_binary(&binary, &digest).unwrap(),
+            b"synthetic authorized bytes"
+        );
+        fs::write(&binary, b"synthetic changed bytes").unwrap();
+        assert!(read_verified_managed_binary(&binary, &digest).is_err());
+        fs::write(&binary, b"").unwrap();
+        assert!(read_verified_managed_binary(&binary, &digest).is_err());
+    }
+
+    #[test]
+    fn windows_sid_does_not_depend_on_account_name_encoding() {
+        assert_eq!(
+            windows_sid_from_csv(b"\"LAB\\\xff\xfe\",\"S-1-5-21-123-456-1001\"\r\n"),
+            Some("S-1-5-21-123-456-1001")
+        );
+        assert_eq!(windows_sid_from_csv(b"\"user\",\"S-1-5;command\""), None);
+        assert_eq!(windows_sid_from_csv(b"\"user\",\"S-1-\""), None);
+    }
+
+    #[test]
+    fn managed_windows_arguments_preserve_paths_without_shell_interpolation() {
+        let script = std::path::Path::new("C:\\Users\\Lab O'Brien 日本\\install.ps1");
+        let binary = std::path::Path::new("C:\\Users\\Lab O'Brien 日本\\binary.exe");
+        let result = std::path::Path::new("C:\\Users\\Lab O'Brien 日本\\result");
+        let digest = "a".repeat(64);
+        let command = managed_windows_installer_command(
+            std::ffi::OsStr::new("powershell.exe"),
+            script,
+            binary,
+            &digest,
+            42,
+            result,
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile".as_ref(),
+                "-NonInteractive".as_ref(),
+                "-File".as_ref(),
+                script.as_os_str(),
+                "-VerifiedBinaryPath".as_ref(),
+                binary.as_os_str(),
+                "-VerifiedBinarySha256".as_ref(),
+                digest.as_ref(),
+                "-WaitForProcessId".as_ref(),
+                "42".as_ref(),
+                "-ManagedResultPath".as_ref(),
+                result.as_os_str(),
+            ]
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|value| *value == "-Command" || *value == "-EncodedCommand")
+        );
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "GIT_AI_LOCAL_BINARY" && value.is_none())
+        );
+    }
+}
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -502,6 +613,255 @@ pub(crate) fn run_install_script(
     silent: bool,
 ) -> Result<(), String> {
     run_install_script_with_binary(script_content, tag, silent, None)
+}
+
+/// Paths are individual native arguments, never PowerShell source text. In
+/// particular apostrophes, spaces and non-ASCII profile names stay literal.
+#[cfg(any(windows, test))]
+fn supports_managed_windows_install(script: &str) -> bool {
+    // Older signed releases have a download-only installer. Refuse them rather
+    // than letting ignored arguments fall through to a mutable download.
+    script
+        .lines()
+        .any(|line| line == "# TrackAI managed installer: verified-local-v1")
+}
+
+#[cfg(any(windows, test))]
+fn windows_sid_from_csv(output: &[u8]) -> Option<&str> {
+    // whoami may use the OEM encoding for the account name. Decode only its
+    // final numeric SID field, never the account name.
+    let field = output.rsplit(|byte| *byte == b',').next()?.trim_ascii();
+    let field = field.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    let sid = std::str::from_utf8(field).ok()?;
+    if !sid.starts_with("S-1-")
+        || sid.len() > 184
+        || !sid[4..]
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(sid)
+}
+
+#[cfg(any(windows, test))]
+fn read_verified_managed_binary(binary: &std::path::Path, digest: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = fs::File::open(binary).map_err(|_| "managed_binary_unavailable")?;
+    let mut bytes = Vec::new();
+    file.take(512 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "managed_binary_unavailable")?;
+    if bytes.is_empty() || bytes.len() > 512 * 1024 * 1024 {
+        return Err("managed_binary_unavailable".into());
+    }
+    verify_sha256(&bytes, digest).map_err(|_| "managed_digest_mismatch")?;
+    Ok(bytes)
+}
+
+#[cfg(any(windows, test))]
+fn managed_windows_installer_command(
+    powershell: &std::ffi::OsStr,
+    script: &std::path::Path,
+    binary: &std::path::Path,
+    digest: &str,
+    parent_pid: u32,
+    result: &std::path::Path,
+) -> Command {
+    let mut command = Command::new(powershell);
+    command
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(script)
+        .arg("-VerifiedBinaryPath")
+        .arg(binary)
+        .arg("-VerifiedBinarySha256")
+        .arg(digest)
+        .arg("-WaitForProcessId")
+        .arg(parent_pid.to_string())
+        .arg("-ManagedResultPath")
+        .arg(result)
+        .env_remove("GIT_AI_LOCAL_BINARY")
+        .env_remove("INSTALL_NONCE")
+        .env_remove("API_BASE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+/// Restrict before writing release bytes. No shell or localized account name
+/// is used for the ACL: both principals are numeric SIDs. Reparse directories
+/// are refused rather than following an unexpected staging location.
+#[cfg(windows)]
+pub(crate) fn prepare_windows_update_directory(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text: *const u16,
+            revision: u32,
+            descriptor: *mut *mut std::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            descriptor: *mut std::ffi::c_void,
+            present: *mut i32,
+            dacl: *mut *mut std::ffi::c_void,
+            defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            path: *mut u16,
+            object_type: i32,
+            information: u32,
+            owner: *mut std::ffi::c_void,
+            group: *mut std::ffi::c_void,
+            dacl: *mut std::ffi::c_void,
+            sacl: *mut std::ffi::c_void,
+        ) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+    fs::create_dir_all(path).map_err(|_| "managed_directory_unavailable")?;
+    for ancestor in path.ancestors() {
+        let metadata =
+            fs::symlink_metadata(ancestor).map_err(|_| "managed_directory_unavailable")?;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("managed_reparse_directory".into());
+        }
+    }
+    let identity = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "managed_identity_unavailable")?;
+    if !identity.status.success() {
+        return Err("managed_identity_unavailable".into());
+    }
+    let sid = windows_sid_from_csv(&identity.stdout).ok_or("managed_identity_unavailable")?;
+    // Replace the whole protected DACL atomically. Resetting inheritance with
+    // icacls first would briefly expose an existing staged binary to inherited
+    // writers. These inheritable full-access entries allow only user + SYSTEM.
+    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: both UTF-16 buffers are NUL-terminated and live through the calls;
+    // Windows allocates the descriptor, which is released with LocalFree once.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err("managed_private_acl_unavailable".into());
+        }
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut dacl = std::ptr::null_mut();
+        let has_dacl =
+            GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) != 0;
+        // Never pass a null DACL: that would grant everyone full control.
+        // SE_FILE_OBJECT + DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION.
+        let success = has_dacl
+            && present != 0
+            && !dacl.is_null()
+            && SetNamedSecurityInfoW(
+                path.as_mut_ptr(),
+                1,
+                0x80000004,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            ) == 0;
+        LocalFree(descriptor);
+        if !success {
+            return Err("managed_private_acl_unavailable".into());
+        }
+    }
+    Ok(())
+}
+
+/// Prepare an independently owned copy and wait for the installer's readiness
+/// acknowledgement. Completion is asynchronous: the caller must report a
+/// handoff, not installation, and then exit to release its executable lock.
+#[cfg(windows)]
+pub(crate) fn hand_off_managed_windows_install(
+    script: &str,
+    binary: &std::path::Path,
+    verified_digest: &str,
+) -> Result<PathBuf, String> {
+    if !supports_managed_windows_install(script) {
+        return Err("managed_installer_protocol_unavailable".into());
+    }
+    if verified_digest.len() != 64 || !verified_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("managed_invalid_digest".into());
+    }
+    let home = dirs::home_dir().ok_or("managed_home_unavailable")?;
+    // The normal staging cleanup removes known bundle filenames only, so this
+    // child directory survives handoff. Explicit fleet offboarding already
+    // removes the entire staging tree, including retained result/backup files.
+    let directory = crate::fleet::managed_update::staging_dir_for_home(&home)
+        .join(format!("install-handoff-{:032x}", rand::random::<u128>()));
+    fs::create_dir(&directory).map_err(|_| "managed_directory_unavailable")?;
+    let preparation = (|| {
+        prepare_windows_update_directory(&directory)?;
+        let bytes = read_verified_managed_binary(binary, verified_digest)?;
+        let script_path = directory.join("install.ps1");
+        let binary_path = directory.join("binary.exe");
+        let result_path = directory.join("result");
+        // The directory is newly created and private; do not reuse files or
+        // mutate the caller's staging. It may be cleared after handoff.
+        fs::write(&script_path, script).map_err(|_| "managed_script_write_failed")?;
+        fs::write(&binary_path, &bytes).map_err(|_| "managed_binary_write_failed")?;
+        let mut child = managed_windows_installer_command(
+            std::ffi::OsStr::new("powershell.exe"),
+            &script_path,
+            &binary_path,
+            verified_digest,
+            std::process::id(),
+            &result_path,
+        )
+        .spawn()
+        .map_err(|_| "managed_installer_spawn_failed")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if fs::read(&result_path).ok().as_deref() == Some(b"ready")
+                && matches!(child.try_wait(), Ok(None))
+            {
+                // Child owns these copies now. The result stays available for
+                // the next health inspection; no success is inferred here.
+                return Ok(result_path);
+            }
+            match child.try_wait() {
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("managed_installer_not_ready".into());
+                }
+            }
+        }
+    })();
+    if preparation.is_err() {
+        let _ = fs::remove_dir_all(&directory);
+    }
+    preparation
 }
 
 #[cfg(not(windows))]

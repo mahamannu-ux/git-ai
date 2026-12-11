@@ -3152,6 +3152,7 @@ pub(crate) enum DaemonExitAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DaemonSelfUpdateOutcome {
     Installed,
+    HandedOff,
     NoUpdate,
     Failed,
 }
@@ -9728,6 +9729,14 @@ pub(crate) fn daemon_run_pending_self_update() -> DaemonSelfUpdateOutcome {
                     "self-update: managed release installed successfully"
                 );
                 return DaemonSelfUpdateOutcome::Installed;
+            }
+            Ok(StagedInstallOutcome::HandedOff { version, tag }) => {
+                tracing::info!(
+                    version = version.as_str(),
+                    tag = tag.as_str(),
+                    "self-update: managed installation handed off; completion pending"
+                );
+                return DaemonSelfUpdateOutcome::HandedOff;
             }
             Ok(StagedInstallOutcome::NoStagedBundle) => {}
             Err(error) => {
