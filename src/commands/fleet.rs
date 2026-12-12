@@ -88,6 +88,16 @@ pub fn handle_fleet(args: &[String]) {
 }
 
 pub fn install_bootstrap(reader: impl Read, path: &Path) -> Result<usize, &'static str> {
+    let _lock = crate::commands::enroll::policy_lock(path)?;
+    let count = write_validated_bootstrap(reader, path)?;
+    crate::commands::enroll::clear_owner(path)?;
+    Ok(count)
+}
+
+pub(crate) fn write_validated_bootstrap(
+    reader: impl Read,
+    path: &Path,
+) -> Result<usize, &'static str> {
     let raw = read_bounded(reader, MAX_BOOTSTRAP_BYTES)?;
     let raw_string = std::str::from_utf8(&raw).map_err(|_| "invalid_bootstrap")?;
     let policy = DeliveryPolicyCache::from_json(raw_string).map_err(|_| "invalid_bootstrap")?;
@@ -111,7 +121,7 @@ pub fn install_bootstrap(reader: impl Read, path: &Path) -> Result<usize, &'stat
     Ok(policy.repository_ids().len())
 }
 
-fn secure_api_base(raw: &str) -> bool {
+pub(crate) fn secure_api_base(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
     };
@@ -120,7 +130,10 @@ fn secure_api_base(raw: &str) -> bool {
     }
     cfg!(debug_assertions)
         && url.scheme() == "http"
-        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+        && matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        )
 }
 
 pub fn install_credential(
@@ -160,7 +173,7 @@ fn read_bounded(mut reader: impl Read, maximum: usize) -> Result<Vec<u8>, &'stat
     Ok(raw)
 }
 
-fn default_policy_path() -> Option<PathBuf> {
+pub(crate) fn default_policy_path() -> Option<PathBuf> {
     #[cfg(feature = "test-support")]
     if let Some(home) = std::env::var_os("GIT_AI_TEST_HOME").filter(|value| !value.is_empty()) {
         return Some(
@@ -168,6 +181,11 @@ fn default_policy_path() -> Option<PathBuf> {
                 .join(".git-ai")
                 .join(TRACKAI_DELIVERY_POLICY_FILE),
         );
+    }
+    if let Some(path) = std::env::var_os(crate::metrics::delivery::TRACKAI_DELIVERY_POLICY_PATH_ENV)
+        .filter(|p| !p.is_empty())
+    {
+        return Some(PathBuf::from(path));
     }
     dirs::home_dir().map(|home| home.join(".git-ai").join(TRACKAI_DELIVERY_POLICY_FILE))
 }

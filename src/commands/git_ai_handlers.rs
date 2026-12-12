@@ -54,6 +54,7 @@ pub fn handle_git_ai(args: &[String]) {
             | "uninstall-hooks"
             | "usage"
             | "fleet"
+            | "enroll"
     );
     if needs_daemon {
         use crate::daemon::telemetry_handle::{
@@ -193,6 +194,9 @@ pub fn handle_git_ai(args: &[String]) {
         }
         "metrics-backfill" => {
             commands::metrics_backfill::handle_metrics_backfill(&args[1..]);
+        }
+        "enroll" => {
+            commands::enroll::handle_enroll(&args[1..]);
         }
         "fleet" => {
             commands::fleet::handle_fleet(&args[1..]);
@@ -352,6 +356,7 @@ fn print_help() {
     eprintln!("  usage              Show local AI usage statistics");
     eprintln!("    --period <1d|3d|7d|30d>  Time window (default: 30d)");
     eprintln!("    --json                 Output in JSON format");
+    eprintln!("  enroll             Enroll this Endpoint with TrackAI");
     eprintln!("  fleet              Managed fleet bootstrap and machine credentials");
     eprintln!("    bootstrap install                 Read non-secret routing JSON from stdin");
     eprintln!("    credential install                Read one machine credential from stdin");

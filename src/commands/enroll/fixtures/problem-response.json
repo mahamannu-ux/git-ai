@@ -1,0 +1,7 @@
+{
+  "type": "https://trackai.dev/problems/DELIVERY_POLICY_FORBIDDEN",
+  "title": "A managed machine credential is required",
+  "status": 403,
+  "code": "DELIVERY_POLICY_FORBIDDEN",
+  "request_id": "synthetic-request"
+}

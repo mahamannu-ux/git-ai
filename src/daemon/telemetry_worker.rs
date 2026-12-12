@@ -850,6 +850,7 @@ fn flush_pending_metrics() {
 fn flush_pending_metrics_for_current_config(
     deadline: std::time::Instant,
 ) -> Result<PendingMetricsFlushResult, GitAiError> {
+    crate::commands::enroll::refresh_configured_delivery_policy();
     match MetricDeliveryRuntime::load_optional_default() {
         Ok(Some(runtime)) => {
             METRICS_UPLOAD_AVAILABLE.store(true, Ordering::Relaxed);

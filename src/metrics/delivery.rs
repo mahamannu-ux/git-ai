@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub const TRACKAI_DELIVERY_POLICY_FILE: &str = "trackai-delivery-policy.json";
 pub const TRACKAI_CREDENTIAL_KEYRING_FILE: &str = "trackai-machine-credentials.json";
-const TRACKAI_DELIVERY_POLICY_PATH_ENV: &str = "GIT_AI_TRACKAI_DELIVERY_POLICY_PATH";
+pub(crate) const TRACKAI_DELIVERY_POLICY_PATH_ENV: &str = "GIT_AI_TRACKAI_DELIVERY_POLICY_PATH";
 const TRACKAI_CREDENTIAL_KEYRING_PATH_ENV: &str = "GIT_AI_TRACKAI_CREDENTIAL_KEYRING_PATH";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
