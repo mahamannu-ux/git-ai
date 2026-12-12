@@ -573,3 +573,11 @@ fn checkpoint_b2cdf68_examples_match_the_closed_parser() {
     entries.reverse();
     assert!(PolicyResponse::parse(&serde_json::to_vec(&nested).unwrap()).is_err());
 }
+
+#[test]
+fn http_credential_header_is_sensitive_and_debug_redacted() {
+    let credential = MachineCredential::parse(CREDENTIAL.into()).unwrap();
+    let header = credential_header(&credential).unwrap();
+    assert!(header.is_sensitive());
+    assert!(!format!("{header:?}").contains(CREDENTIAL));
+}

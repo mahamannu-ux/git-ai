@@ -225,7 +225,7 @@ impl Transport for HttpTransport {
                 .build()
                 .header(
                     "X-API-Key",
-                    credential.ok_or("credential_unavailable")?.expose(),
+                    credential_header(credential.ok_or("credential_unavailable")?)?,
                 )
                 .call()
         }
@@ -253,6 +253,15 @@ impl Transport for HttpTransport {
         })
     }
 }
+fn credential_header(
+    credential: &MachineCredential,
+) -> Result<ureq::http::HeaderValue, &'static str> {
+    let mut header = ureq::http::HeaderValue::from_str(credential.expose())
+        .map_err(|_| "credential_unavailable")?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 trait Wait {
     fn elapsed(&self) -> Duration;
     fn sleep(&mut self, duration: Duration);

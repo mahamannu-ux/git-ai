@@ -1,8 +1,8 @@
-use crate::repos::test_repo::TestRepo;
+use crate::repos::test_repo::{DaemonTestScope, TestRepo};
 
 #[test]
 fn enroll_help_and_invalid_server_do_not_need_a_daemon_or_echo_input() {
-    let repo = TestRepo::new();
+    let repo = TestRepo::new_with_daemon_scope(DaemonTestScope::NoDaemon);
     let help = repo.git_ai(&["enroll", "--help"]).unwrap();
     assert!(help.contains("--server"));
     let secret = "do-not-echo-this";
@@ -24,7 +24,7 @@ fn enroll_help_and_invalid_server_do_not_need_a_daemon_or_echo_input() {
 }
 #[test]
 fn enroll_refuses_a_managed_bootstrap_before_starting_device_authorization() {
-    let repo = TestRepo::new();
+    let repo = TestRepo::new_with_daemon_scope(DaemonTestScope::NoDaemon);
     let policy = b"{\"version\":1,\"repositories\":[]}";
     repo.git_ai_with_stdin(&["fleet", "bootstrap", "install"], policy)
         .unwrap();
