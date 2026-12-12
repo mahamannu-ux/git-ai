@@ -2656,6 +2656,54 @@ mod tests {
     }
 
     #[test]
+    fn validated_cache_repairs_placeholder_before_unavailable_lease_fetch() {
+        let temp = tempfile::tempdir().unwrap();
+        let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
+        let state = LeaseStateStore::load(temp.path());
+        let checker = FakeChecker(RulesCheck::Passed);
+        let trust = verifier(2);
+        let online = serving(&lease, Some(&bundle));
+        applier(temp.path(), &state, &online, &trust, &checker)
+            .refresh(now)
+            .unwrap();
+        assert!(state.is_validated());
+        let before = state.snapshot();
+        let expected = PathBuf::from(format!("1-{}", &digest[..12]));
+        let rule = temp
+            .path()
+            .join("rules")
+            .join(&expected)
+            .join("codex/rule.yaml");
+        let original = fs::read(&rule).unwrap();
+        // Model a package resetting current while the existing daemon retains
+        // its validated cache. Also cover damaged version bytes, without restart.
+        fs::write(&rule, b"id: test\nenabled: false\n").unwrap();
+        ensure_placeholder_current(temp.path()).unwrap();
+        let offline = FakeHttp {
+            lease: HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            },
+            bundle: None,
+            posts: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            applier(temp.path(), &state, &offline, &trust, &checker)
+                .refresh(now)
+                .unwrap(),
+            RefreshOutcome::Retry
+        );
+        assert_eq!(current_link(temp.path()), expected);
+        assert_eq!(fs::read(&rule).unwrap(), original);
+        assert_eq!(state.snapshot().applied_digest, before.applied_digest);
+        assert_eq!(
+            state.snapshot().accepted_leases.len(),
+            before.accepted_leases.len()
+        );
+        assert!(offline.posts.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn corrupt_cached_rule_is_rebuilt_from_the_signed_bundle_after_restart() {
         let temp = tempfile::tempdir().unwrap();
         let (lease, bundle, now, digest) = fixture("machine-a", "monitor");
