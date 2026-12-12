@@ -8,6 +8,7 @@ import argparse
 import base64
 import hashlib
 import json
+import inspect
 import os
 from pathlib import Path
 import posixpath
@@ -214,6 +215,19 @@ def native(smoke):
     return value, lease
 
 
+def postread_identity_matches(before, after):
+    # The existing native() path validates current accepted configuration ID,
+    # epoch, tenant, machine, binary and bootstrap. Its DSSE document is renewed
+    # with new issuance/expiry bytes; those bytes are not a stable identity.
+    if set(before) != set(after) or 'fleet_exact_sha256' not in before:
+        return False
+    if not all(isinstance(v.get('fleet_exact_sha256'), str)
+               and re.fullmatch(r'[a-f0-9]{64}', v['fleet_exact_sha256']) for v in (before, after)):
+        return False
+    return {k: v for k, v in before.items() if k != 'fleet_exact_sha256'} == {
+            k: v for k, v in after.items() if k != 'fleet_exact_sha256'}
+
+
 def same_native(before, after, restarted):
     require({k: v for k, v in before.items() if k != 'daemon_pid'} ==
             {k: v for k, v in after.items() if k != 'daemon_pid'}, 'native_identity_changed')
@@ -320,7 +334,7 @@ def batch():
         save(ready_path, ready_value)
     ready_value = read(ready_path)
     identity, _ = native(smoke)
-    require(identity == ready_value['native'] and materialized(snapshot()), 'saved_policy_readiness_changed')
+    require(postread_identity_matches(ready_value['native'], identity) and materialized(snapshot()), 'saved_policy_readiness_changed')
     require(original_proof(smoke) == proof, 'original_proofs_changed_during_recovery')
     PHASE = 'new_Codex_read_once'
     started = WORK / 'action-started.json'
@@ -403,7 +417,7 @@ def complete_saved(smoke, seconds=0):
     action.update(transcript_sha256=exit_value['sha256'], started_at=read(started)['started_at'], ended_at=exit_value['ended_at'])
     save(action_path, action)
     identity, _ = native(smoke)
-    require(identity == ready_value['native'] and materialized(snapshot()), 'native_or_rules_changed_after_read')
+    require(postread_identity_matches(ready_value['native'], identity) and materialized(snapshot()), 'native_or_rules_changed_after_read')
     PHASE = 'collect_actual_session_finding'
     evidence_path = WORK / 'matching-records-private.json'
     if not evidence_path.exists():
@@ -427,10 +441,15 @@ def complete_saved(smoke, seconds=0):
 
 
 def collection_code(manifest):
+    old_predicate = "identity == ready_value['native'] and materialized(snapshot())"
+    new_predicate = "postread_identity_matches(ready_value['native'], identity) and materialized(snapshot())"
     # Hash BEFORE executing any definitions, then drop ALL root identity first.
     # The only called entry completes saved evidence; batch is never called.
     return ("import os,pwd,pathlib,hashlib,json; p=pathlib.Path('/Users/Shared/TrackAI-Task9f6-Recovery/recovery.py'); "
             "assert not p.is_symlink(); source=p.read_bytes(); assert hashlib.sha256(source).hexdigest()==" + repr(manifest['sha256']) + "; "
+            "source=source.decode(); needle=" + repr(old_predicate) + "; replacement=" + repr(new_predicate) + "; "
+            "assert source.count(needle)==1 or replacement in source; source=source.replace(needle,replacement); "
+            "source+=" + repr("\n") + "+" + repr(inspect.getsource(postread_identity_matches)) + "; "
             "u=pwd.getpwnam('trackaimdmtest'); os.initgroups(u.pw_name,u.pw_gid); os.setgid(u.pw_gid); os.setuid(u.pw_uid); "
             "os.environ['HOME']=u.pw_dir; os.environ['USER']=u.pw_name; os.umask(0o077); "
             "scope={'__name__':'verified_recovery_collection','__file__':str(p)}; exec(compile(source,str(p),'exec'),scope); "

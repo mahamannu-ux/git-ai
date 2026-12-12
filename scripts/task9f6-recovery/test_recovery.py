@@ -21,6 +21,25 @@ FINDING = {'record_type': 'finding', 'source_agent': 'codex', 'source_type': 'ho
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_only_envelope_renewal_bytes_may_change_after_read(self):
+        before = {'daemon_pid': 123, 'policy_sha256': 'policy', 'epoch': 6,
+                  'configuration_id': 'config', 'fleet_exact_sha256': 'a' * 64}
+        after = dict(before, fleet_exact_sha256='b' * 64)
+        self.assertTrue(r.postread_identity_matches(before, after))
+        for key in ('daemon_pid', 'policy_sha256', 'epoch', 'configuration_id'):
+            with self.subTest(key=key):
+                self.assertFalse(r.postread_identity_matches(before, dict(after, **{key: 'different'})))
+        self.assertFalse(r.postread_identity_matches(before, dict(after, fleet_exact_sha256='invalid')))
+        self.assertFalse(r.postread_identity_matches(before, {k:v for k,v in after.items() if k!='epoch'}))
+
+    def test_collection_extension_has_real_newline_and_compiles(self):
+        tree = ast.parse(r.collection_code({'sha256': 'a' * 64}))
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.AugAssign)
+                    and isinstance(n.target, ast.Name) and n.target.id == 'source')
+        suffix = eval(compile(ast.Expression(node.value), '<pure-string>', 'eval'), {'__builtins__': {}})
+        self.assertTrue(suffix.startswith('\n'))
+        compile('x=1' + suffix, '<collection-extension-not-executed>', 'exec')
+
     def test_generated_transfer_programs_compile_without_running(self):
         stage = r.staging_code('c3ludGhldGlj', 'a' * 64)
         collect = r.collection_code({'sha256': 'a' * 64})
