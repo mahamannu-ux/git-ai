@@ -441,8 +441,8 @@ def complete_saved(smoke, seconds=0):
 
 
 def collection_code(manifest):
-    old_predicate = "identity == ready_value['native'] and materialized(snapshot())"
-    new_predicate = "postread_identity_matches(ready_value['native'], identity) and materialized(snapshot())"
+    old_predicate = "require(identity == ready_value['native'] and materialized(snapshot()), 'native_or_rules_changed_after_read')"
+    new_predicate = "require(postread_identity_matches(ready_value['native'], identity) and materialized(snapshot()), 'native_or_rules_changed_after_read')"
     # Hash BEFORE executing any definitions, then drop ALL root identity first.
     # The only called entry completes saved evidence; batch is never called.
     return ("import os,pwd,pathlib,hashlib,json; p=pathlib.Path('/Users/Shared/TrackAI-Task9f6-Recovery/recovery.py'); "
@@ -477,6 +477,15 @@ def staging_code(payload, original_sha):
 def administrator(code):
     result = subprocess.run(['/usr/bin/osascript', '-e', 'do shell script ' + json.dumps(
         shlex.join(['/usr/bin/python3', '-c', code])) + ' with administrator privileges'], capture_output=True, timeout=120)
+    if result.returncode:
+        save(OUT / ('transfer-error-' + str(time.time_ns()) + '.json'),
+             {'exit_code': result.returncode, 'stdout': result.stdout.decode(errors='replace'),
+              'stderr': result.stderr.decode(errors='replace')})
+        text = result.stderr.decode(errors='replace')
+        for label, token in [('assertion', 'AssertionError'), ('cancelled', 'User canceled'),
+                             ('permission', 'Permission denied'), ('syntax', 'SyntaxError')]:
+            if token in text:
+                print('Intel_recovery_transfer_error=' + label, flush=True)
     require(result.returncode == 0, 'administrator_transfer_failed')
     return result.stdout
 

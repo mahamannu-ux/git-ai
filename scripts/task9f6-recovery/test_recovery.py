@@ -40,6 +40,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(suffix.startswith('\n'))
         compile('x=1' + suffix, '<collection-extension-not-executed>', 'exec')
 
+    def test_compatibility_patch_targets_one_postread_check_in_actual_prepared_source(self):
+        import subprocess
+        source = subprocess.check_output(['git', 'show',
+            'fdfb8eb25ad6d53d74189b7cd913968c1ce56bcb:scripts/task9f6-recovery/recovery.py'], cwd=r.ROOT).decode()
+        program = ast.parse(r.collection_code({'sha256': 'a' * 64}))
+        values = {}
+        for n in program.body:
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                if n.targets[0].id in ('needle', 'replacement'):
+                    values[n.targets[0].id] = ast.literal_eval(n.value)
+        self.assertEqual(source.count(values['needle']), 1)
+        patched = source.replace(values['needle'], values['replacement'])
+        self.assertIn("identity == ready_value['native'] and materialized(snapshot())", patched)
+        self.assertIn(values['replacement'], patched)
+        import inspect
+        compile(patched + '\n' + inspect.getsource(r.postread_identity_matches), '<patched-prepared-source>', 'exec')
+
     def test_generated_transfer_programs_compile_without_running(self):
         stage = r.staging_code('c3ludGhldGlj', 'a' * 64)
         collect = r.collection_code({'sha256': 'a' * 64})
