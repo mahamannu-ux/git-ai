@@ -1,0 +1,77 @@
+docs/bash-attribution-recovery-plan.md
+  s_96b5a3aa88a58c::t_45c9cafde73fb3 192,194-196,198-199,238-239,241,255,261
+docs/session-event-attribution-recovery-plan.md
+  s_96b5a3aa88a58c::t_bde872a0008ac0 3-6
+src/authorship/attribution_recovery.rs
+  s_96b5a3aa88a58c::t_4ed8e977edda11 228-229,234
+src/authorship/human_checkpoint_lines.rs
+  s_96b5a3aa88a58c::t_8d9c6c0927686c 1-166
+src/authorship/mod.rs
+  s_96b5a3aa88a58c::t_3546553beaac79 11
+src/authorship/post_commit.rs
+  s_96b5a3aa88a58c::t_fcb5787c7abccc 5,7,14,327-334,343-346,362-363,366-369,417-418,420,664-694,697,700-705,707-732,736-769,772,777-778,891-898,907-908,912-914,943-944
+src/authorship/virtual_attribution.rs
+  s_96b5a3aa88a58c::t_5097ef9905e4af 6,122-125,128-135,1582,2394-2397,2423-2429,2517-2529,2599-2600,2605-2609,2795-2811
+src/git/refs.rs
+  s_96b5a3aa88a58c::t_3339647bda3969 1018,1020
+tests/commit_tree_update_ref.rs
+  s_96b5a3aa88a58c::t_bda4148528e235 877
+tests/integration/bash_attribution.rs
+  s_96b5a3aa88a58c::t_8441e4b60befe8 41,65,124,132-133,135,193,445-448,756,813,819,877,882,901,908,914,957-958,963,967-969
+tests/integration/ci_squash_rebase.rs
+  s_96b5a3aa88a58c::t_8a4be680ae1a29 1457,1504-1505,1510
+tests/integration/codex.rs
+  s_96b5a3aa88a58c::t_3389fa696c9ca0 673,729
+tests/integration/cold_trace2_repo.rs
+  s_96b5a3aa88a58c::t_a5a74586319a11 622
+tests/integration/daemon_commit_carryover.rs
+  s_96b5a3aa88a58c::t_673498ebc98b0f 348
+tests/integration/final_newline.rs
+  s_96b5a3aa88a58c::t_3bf4c62caacb87 6,111,188-218,230
+tests/integration/fuzzer/operations.rs
+  s_96b5a3aa88a58c::t_3b6a702647acaa 224,392
+tests/integration/main.rs
+  s_96b5a3aa88a58c::t_00cdcba46e9b1a 128
+tests/integration/opencode.rs
+  s_96b5a3aa88a58c::t_0711995311595a 840
+tests/integration/prompt_across_commit.rs
+  s_96b5a3aa88a58c::t_0a7ac42efada79 68,103,111
+tests/integration/realistic_complex_edits.rs
+  s_96b5a3aa88a58c::t_b0d66d333f6cd8 306,1066,1074,1615
+tests/integration/rebase.rs
+  s_96b5a3aa88a58c::t_edb8205bc69e34 229-231
+tests/integration/recorded_human_lines.rs
+  s_96b5a3aa88a58c::t_c10e87861d502e 1-201
+tests/integration/session_event_attribution.rs
+  s_96b5a3aa88a58c::t_09bdced6045227 17,23,34,156,162,467,539,544,549,552,558,567,575-577,584,591-593,598,600,602-608
+tests/integration/show_prompt.rs
+  s_96b5a3aa88a58c::t_6314759ef14307 2,14-21,115,149,171-179,182-183,185
+tests/integration/simple_additions.rs
+  s_96b5a3aa88a58c::t_85a06ec724803e 897-901,1102
+tests/integration/snapshots/integration__initial_attributions__initial_wins_overlaps.snap
+  s_96b5a3aa88a58c::t_6483e15def53c1 5
+tests/integration/snapshots/integration__initial_attributions__initial_wins_overlaps@worktree.snap
+  s_96b5a3aa88a58c::t_0abb76d288e10c 5
+tests/integration/squash_merge.rs
+  s_96b5a3aa88a58c::t_302d854b99d90b 158,164,175-176,178,477,482,491-492,537,543,553-554,556,562-563
+tests/integration/status_unit.rs
+  s_96b5a3aa88a58c::t_f9dd2a25430429 131-134,139
+tests/integration/w67_unchecked_line_after_ai_checkpoint.rs
+  s_96b5a3aa88a58c::t_f65a7440ffde09 1-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "development:1.6.19",
+  "base_commit_sha": "46f2a455b219cbfeb0fa09e5ffa82d8fdcced108",
+  "prompts": {},
+  "sessions": {
+    "s_96b5a3aa88a58c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bdbbd989-70b5-4203-a0f2-c15f79446811",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mahamannu-ux <mahamannu@gmail.com>"
+    }
+  }
+}
