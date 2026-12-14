@@ -3,6 +3,7 @@ use crate::authorship::attribution_tracker::{
     line_attributions_to_attributions,
 };
 use crate::authorship::authorship_log::{HumanRecord, LineRange, PromptRecord, SessionRecord};
+use crate::authorship::human_checkpoint_lines::{HumanCheckpointLines, expand};
 use crate::authorship::hunk_shift::{DiffHunk, apply_hunk_shifts_to_line_attributions};
 use crate::authorship::imara_diff_utils::{
     content_eq_ignoring_line_endings, normalize_line_endings,
@@ -118,13 +119,20 @@ pub struct VirtualAttributions {
 pub(crate) struct AuthorshipLogDiffContext<'a> {
     pub precomputed_parent_diff: Option<&'a crate::authorship::rewrite::DiffTreeResult>,
     pub fallback_committed_diff_base: Option<&'a str>,
-    /// Lines gap filling must leave alone: see `known_human_final_lines`.
-    pub known_human_final_lines: Option<&'a KnownHumanFinalLines>,
+    /// Lines gap filling must leave alone: see `old_final_lines`.
+    pub old_final_lines: Option<&'a OldFinalLines>,
+    /// Lines gap filling must leave alone, and that stay recorded while uncommitted.
+    pub human_checkpoint_lines: Option<&'a HumanCheckpointLines>,
 }
 
-/// Per file, groups of added lines of which one is the parent's last line, attested there to
-/// a known human, with only its final newline changed.
-pub(crate) type KnownHumanFinalLines = HashMap<String, Vec<Vec<u32>>>;
+/// Added lines of which one is the parent's last line with only its final newline changed.
+pub(crate) struct OldFinalLine {
+    pub candidates: Vec<u32>,
+    /// Attestation hash the parent commit's note gives the line.
+    pub owner: String,
+}
+
+pub(crate) type OldFinalLines = HashMap<String, Vec<OldFinalLine>>;
 
 impl VirtualAttributions {
     /// Create a new VirtualAttributions for the given base commit with initial pathspecs
@@ -1571,7 +1579,7 @@ fn split_lines_preserving_terminators(s: &str) -> Vec<&str> {
     lines
 }
 
-fn diff_hunks_between_contents(old_content: &str, new_content: &str) -> Vec<DiffHunk> {
+pub(crate) fn diff_hunks_between_contents(old_content: &str, new_content: &str) -> Vec<DiffHunk> {
     let normalized_old = normalize_line_endings(old_content);
     let normalized_new = normalize_line_endings(new_content);
     let old_lines = split_lines_preserving_terminators(&normalized_old);
@@ -2383,6 +2391,10 @@ impl VirtualAttributions {
             // Diff output keys are NFC-normalised, but working-log paths may be
             // NFD.  Compute the NFC form once for all lookups in this iteration.
             let nfc_file_path: String = file_path.nfc().collect();
+            let recorded_human = diff_context
+                .human_checkpoint_lines
+                .and_then(|lines| lines.0.get(&nfc_file_path));
+            let mut recorded_human_lines: Vec<u32> = Vec::new();
 
             let rebased_line_attrs;
             let line_attrs = if let Some(snapshot) = &carryover_snapshot {
@@ -2408,6 +2420,13 @@ impl VirtualAttributions {
                 let shift_hunks = diff_hunks_between_contents(observed_content, carryover_content);
                 rebased_line_attrs =
                     apply_hunk_shifts_to_line_attributions(line_attrs, &shift_hunks);
+                if let Some(recorded) = recorded_human {
+                    recorded_human_lines = expand(&apply_hunk_shifts_to_line_attributions(
+                        &recorded.observed,
+                        &shift_hunks,
+                    ))
+                    .collect();
+                }
                 &rebased_line_attrs
             } else {
                 line_attrs
@@ -2495,6 +2514,19 @@ impl VirtualAttributions {
                 }
             }
 
+            // Keep uncommitted recorded lines on record for the commit that adds them.
+            let claimed_lines: HashSet<u32> =
+                uncommitted_lines_map.values().flatten().copied().collect();
+            recorded_human_lines.retain(|line| {
+                unstaged_lines.binary_search(line).is_ok() && !claimed_lines.contains(line)
+            });
+            if !recorded_human_lines.is_empty() {
+                uncommitted_lines_map
+                    .entry(CheckpointKind::Human.to_str())
+                    .or_default()
+                    .extend(recorded_human_lines);
+            }
+
             if let Some(unstaged_ranges) = unstaged_lookup {
                 let content = carryover_snapshot
                     .as_ref()
@@ -2564,15 +2596,17 @@ impl VirtualAttributions {
                     }
                 }
 
-                let known_human_final_lines = diff_context
-                    .known_human_final_lines
+                let old_final_lines = diff_context
+                    .old_final_lines
                     .and_then(|lines| lines.get(file_path).or_else(|| lines.get(&nfc_file_path)));
 
                 for hunk in hunks {
                     for line in hunk.expand() {
-                        // Only a checkpoint may claim a known human's old last line.
-                        if known_human_final_lines
-                            .is_some_and(|groups| groups.iter().any(|g| g.contains(&line)))
+                        // Only a checkpoint may claim the parent's old last line, and no
+                        // step may claim a line a `human` checkpoint recorded.
+                        if old_final_lines.is_some_and(|groups| {
+                            groups.iter().any(|group| group.candidates.contains(&line))
+                        }) || recorded_human.is_some_and(|file| file.committed.contains(&line))
                         {
                             continue;
                         }
@@ -2682,12 +2716,6 @@ impl VirtualAttributions {
                 // Convert the map into line attributions
                 let mut uncommitted_line_attrs = Vec::new();
                 for (author_id, mut lines) in uncommitted_lines_map {
-                    // Skip the legacy "human" sentinel (CheckpointKind::Human checkpoints that were
-                    // never attested). KnownHuman lines use h_-prefixed author IDs and pass through.
-                    if author_id == CheckpointKind::Human.to_str() {
-                        continue;
-                    }
-
                     lines.sort();
                     lines.dedup();
 
@@ -2761,6 +2789,23 @@ impl VirtualAttributions {
                 {
                     initial_file_contents.insert(initial_path.clone(), content.clone());
                 }
+            }
+        }
+
+        // The loop above covers files with AI or known-human lines. Files that only a `human`
+        // checkpoint touched also stay on record until their lines are committed.
+        for (file_path, recorded) in diff_context
+            .human_checkpoint_lines
+            .iter()
+            .flat_map(|lines| &lines.0)
+        {
+            let has_attributions = self
+                .attributions
+                .get(file_path)
+                .is_some_and(|(_, line_attrs)| !line_attrs.is_empty());
+            if !has_attributions && !recorded.is_fully_committed() {
+                initial_files.insert(file_path.clone(), recorded.observed.clone());
+                initial_file_contents.insert(file_path.clone(), recorded.observed_content.clone());
             }
         }
 

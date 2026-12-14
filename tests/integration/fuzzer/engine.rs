@@ -63,7 +63,6 @@ pub fn run_fuzzer(config: FuzzerConfig) {
     );
     operations::commit(
         &mut model,
-        &mut registry,
         &repo,
         &mut op_log,
         config.seed,
@@ -87,7 +86,6 @@ pub fn run_fuzzer(config: FuzzerConfig) {
                 operations::checkpoint_ai(&mut model, &mut registry, &repo, &chars, &mut op_log);
                 operations::commit(
                     &mut model,
-                    &mut registry,
                     &repo,
                     &mut op_log,
                     config.seed,
@@ -106,7 +104,6 @@ pub fn run_fuzzer(config: FuzzerConfig) {
                 operations::checkpoint_human(&mut model, &mut registry, &repo, &chars, &mut op_log);
                 operations::commit(
                     &mut model,
-                    &mut registry,
                     &repo,
                     &mut op_log,
                     config.seed,
@@ -125,7 +122,6 @@ pub fn run_fuzzer(config: FuzzerConfig) {
                 operations::checkpoint_untracked(&model, &repo, &mut op_log);
                 operations::commit(
                     &mut model,
-                    &mut registry,
                     &repo,
                     &mut op_log,
                     config.seed,

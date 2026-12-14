@@ -8,6 +8,7 @@ pub mod conflict_resolution;
 pub mod diff_ai_accepted;
 pub(crate) mod diff_base;
 pub mod git_ai_hooks;
+pub(crate) mod human_checkpoint_lines;
 pub mod hunk_shift;
 pub mod ignore;
 pub mod imara_diff_utils;

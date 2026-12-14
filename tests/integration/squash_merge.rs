@@ -155,14 +155,13 @@ fn test_prepare_working_log_squash_multiple_sessions() {
     repo.commit("Squashed multiple sessions").unwrap();
 
     // Verify all authorship is preserved.
-    // "footer" gets AI attribution because git's diff includes it in the hunk
-    // (trailing newline changed when AI session 2 appended after it).
+    // Git re-adds "footer" because its trailing newline changed. That does not make it AI.
     file.assert_lines_and_blame(crate::lines![
         "header".human(),
         "// AI session 1".ai(),
         "body".human(),
         "// Human addition".human(),
-        "footer".ai(),
+        "footer".unattributed_human(),
         "// AI session 2".ai()
     ]);
 
@@ -173,10 +172,10 @@ fn test_prepare_working_log_squash_multiple_sessions() {
         "Squash commit adds 4 lines total (includes newline)"
     );
     assert_eq!(
-        stats.ai_additions, 3,
-        "3 AI lines from feature branch (both sessions + trailing-newline on footer)"
+        stats.ai_additions, 2,
+        "2 AI lines from feature branch (both sessions)"
     );
-    assert_eq!(stats.ai_accepted, 3, "3 AI lines accepted without edits");
+    assert_eq!(stats.ai_accepted, 2, "2 AI lines accepted without edits");
     assert_eq!(
         stats.human_additions, 1,
         "1 human line from feature branch (Human addition)"
@@ -475,13 +474,12 @@ fn test_prepare_working_log_squash_with_main_changes_standard_human() {
     repo.stage_all_and_commit("Squashed feature with out-of-band")
         .unwrap();
 
-    // "section 3" gets AI attribution because git's diff includes it in the hunk
-    // (trailing newline changed when AI appended a line after it).
+    // Git re-adds "section 3" because its trailing newline changed. That does not make it AI.
     file.assert_lines_and_blame(crate::lines![
         "// Master update at top".human(),
         "section 1".human(),
         "section 2".human(),
-        "section 3".ai(),
+        "section 3".unattributed_human(),
         "// AI feature addition at end".ai()
     ]);
 
@@ -490,8 +488,8 @@ fn test_prepare_working_log_squash_with_main_changes_standard_human() {
         stats.git_diff_added_lines, 2,
         "Squash commit adds 2 lines from feature (includes newline)"
     );
-    assert_eq!(stats.ai_additions, 2, "2 AI lines from feature branch");
-    assert_eq!(stats.ai_accepted, 2, "2 AI lines accepted without edits");
+    assert_eq!(stats.ai_additions, 1, "1 AI line from feature branch");
+    assert_eq!(stats.ai_accepted, 1, "1 AI line accepted without edits");
     assert_eq!(
         stats.human_additions, 0,
         "0 human lines from feature branch"
@@ -536,14 +534,13 @@ fn test_prepare_working_log_squash_multiple_sessions_standard_human() {
     repo.git(&["merge", "--squash", "feature"]).unwrap();
     repo.commit("Squashed multiple sessions").unwrap();
 
-    // "footer" gets AI attribution — git's diff includes it in the hunk
-    // (trailing newline changed when AI session 2 appended after it).
+    // Git re-adds "footer" because its trailing newline changed. That does not make it AI.
     file.assert_lines_and_blame(crate::lines![
         "header".human(),
         "// AI session 1".ai(),
         "body".human(),
         "// Human addition".human(),
-        "footer".ai(),
+        "footer".unattributed_human(),
         "// AI session 2".ai()
     ]);
 
@@ -553,17 +550,17 @@ fn test_prepare_working_log_squash_multiple_sessions_standard_human() {
         "Squash commit adds 4 lines total (includes newline)"
     );
     assert_eq!(
-        stats.ai_additions, 3,
-        "3 AI lines from feature branch (both sessions + trailing-newline on footer)"
+        stats.ai_additions, 2,
+        "2 AI lines from feature branch (both sessions)"
     );
-    assert_eq!(stats.ai_accepted, 3, "3 AI lines accepted without edits");
+    assert_eq!(stats.ai_accepted, 2, "2 AI lines accepted without edits");
     assert_eq!(
         stats.human_additions, 0,
         "0 KnownHuman-attested lines (unattributed human via checkpoint --)"
     );
     assert_eq!(
-        stats.unknown_additions, 1,
-        "1 unattested line (// Human addition)"
+        stats.unknown_additions, 2,
+        "2 unattested lines (// Human addition, footer)"
     );
 }
 

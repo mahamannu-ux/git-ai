@@ -3,6 +3,7 @@
 
 use crate::repos::test_file::ExpectedLineExt;
 use crate::repos::test_repo::TestRepo;
+use git_ai::authorship::authorship_log_serialization::AuthorshipLog;
 use std::fs;
 
 const FILE: &str = "notes.txt";
@@ -107,7 +108,7 @@ fn attested_lines(commit: &crate::repos::test_repo::NewCommit) -> Vec<u32> {
 #[test]
 fn test_append_after_committed_unterminated_line_attests_only_the_new_line() {
     // Git reports the old last line as changed in the second commit. Neither the appending
-    // checkpoint nor commit-time recovery (which extends to adjacent lines) may claim it.
+    // checkpoint nor commit-time recovery may claim it.
     for (base, appender) in [
         ("mock_known_human", "mock_ai"),
         ("mock_ai", "mock_known_human"),
@@ -184,6 +185,37 @@ fn test_ai_append_after_committed_ai_line_keeps_it_ai() {
     ]);
 }
 
+#[test]
+fn test_ai_append_after_committed_ai_line_keeps_the_first_owner() {
+    let owner_of_line_2 = |repo: &TestRepo| {
+        let note = repo.read_authorship_note("HEAD").unwrap();
+        let log = AuthorshipLog::deserialize_from_string(&note).unwrap();
+        let owners: Vec<String> = log.attestations[0]
+            .entries
+            .iter()
+            .filter(|entry| entry.line_ranges.iter().any(|range| range.contains(2)))
+            .map(|entry| entry.hash.clone())
+            .collect();
+        assert_eq!(owners.len(), 1, "line 2 has one owner");
+        let session = owners[0].split("::").next().unwrap();
+        assert!(log.metadata.sessions.contains_key(session));
+        owners
+    };
+    let repo = TestRepo::new();
+    write_as(&repo, "one\nlast", "mock_ai");
+    repo.stage_all_and_commit("Base").unwrap();
+    let base_owner = owner_of_line_2(&repo);
+
+    write_as(&repo, "one\nlast\nadded\n", "mock_ai");
+    repo.stage_all_and_commit("Append").unwrap();
+    assert_eq!(owner_of_line_2(&repo), base_owner);
+
+    write_as(&repo, "one\nlast\nadded\nmore\n", "mock_ai");
+    repo.git(&["add", "-A"]).unwrap();
+    repo.git(&["commit", "--amend", "--no-edit"]).unwrap();
+    assert_eq!(owner_of_line_2(&repo), base_owner);
+}
+
 crate::reuse_tests_in_worktree!(
     test_human_append_after_unterminated_ai_line_keeps_ai_owner,
     test_ai_append_after_unterminated_human_line_keeps_human_owner,
@@ -195,4 +227,5 @@ crate::reuse_tests_in_worktree!(
     test_ai_reorder_of_human_final_lines_keeps_the_ai_claim,
     test_duplicate_final_lines_across_checkpoints_follow_the_checkpoints,
     test_ai_append_after_committed_ai_line_keeps_it_ai,
+    test_ai_append_after_committed_ai_line_keeps_the_first_owner,
 );

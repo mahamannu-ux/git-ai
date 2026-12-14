@@ -189,28 +189,14 @@ Metric:
 - Timestamp: original bash start timestamp when available.
 - Attributes: repo URL, branch, session id, trace id, tool, model, external session id, base/commit sha.
 
-## Solver 2: Adjacent Edge Bridge
+## Solver 2: Adjacent Edge Bridge (removed)
 
-Run after bash recovery.
+Removed in Task13i (W49/W67): it credited up to three unknown lines next to an AI block, and
+six between two blocks, to that AI from position alone. Those lines now stay unknown.
+`recovered_edge_extension` is no longer emitted; stored events may still carry it.
 
-For each remaining eligible file:
-
-1. Build a map of line -> author from current authorship log entries.
-2. Identify contiguous unknown line runs inside committed hunks.
-3. Recover attribution when the unknown run is directly between two AI-attributed neighbors from the same session key.
-4. Recover up to three leading or trailing unknown lines when a run touches one AI-attributed edge and is open-ended on the other side.
-5. Do not extend from known-human (`h_`) or legacy `human`.
-6. Do not bridge between two different AI sessions.
-7. Add a new trace id while preserving the recovered or original session id prefix.
-8. Only recover lines from the remaining unknown set derived from committed hunks, so earlier solvers are not overridden.
-
-Metric:
-
-- Existing checkpoint event.
-- `kind`: `"ai_agent"`
-- `edit_kind`: `"attribution_recovery_edge"`
-- `checkpoint_type`: `"recovered_edge_extension"`
-- `attribution_recovery_metadata`: JSON with solver, file, source author, source neighboring lines, recovered ranges, and reason.
+No solver may claim a line that a `human` checkpoint recorded. See
+`src/authorship/human_checkpoint_lines.rs`.
 
 ## Metric Schema Changes
 
@@ -249,17 +235,10 @@ Add RED tests before implementation:
 5. Integration: outside window:
    - Bash call outside ±3 seconds leaves unknown lines unknown.
 
-6. Integration: edge extension:
-   - AI checkpoints produce matching AI-attributed lines around an unknown gap.
-   - Commit recovery bridges only the unknown gap between the matching AI session lines.
-   - Unknown leading and trailing lines next to an AI block recover up to three lines per side.
+6. Integration: recorded lines:
+   - No solver claims a line a `human` checkpoint recorded.
 
-7. Integration: edge extension guardrails:
-   - Unknown line between two different AI sessions remains unknown.
-   - Unknown line adjacent only to known-human remains unknown.
-   - Unknown line with one AI neighbor and a known-human or different-session neighbor remains unknown.
-
-8. Metric unit tests:
+7. Metric unit tests:
    - checkpoint sparse encoding includes the new nullable fields.
    - recovery metric builders emit expected `checkpoint_type` and JSON metadata.
 
@@ -273,15 +252,13 @@ After RED tests fail for the expected reasons, implement the smallest complete s
 4. Add committed-hunk helpers for recovery without disturbing the existing pathspec-limited normal attribution pass.
 5. Add recovery framework and bash mtime solver.
 6. Add checkpoint metric schema extensions and recovery metric emission.
-7. Add edge-extension solver.
-8. Update affected existing assertions where edge extension legitimately changes expected attribution.
-9. Run focused tests, `task fmt`, `task lint`, and broader suites as time allows.
+7. Run focused tests, `task fmt`, `task lint`, and broader suites as time allows.
 
 ## Review Pass Notes
 
 - The durable DB is daemon-owned and use-case-specific, matching the notes/metrics DB pattern instead of extending the deprecated internal DB.
 - Recovery never rewrites existing attestation entries; it only covers holes.
-- Solver ordering matters: bash evidence gets first claim over unknown lines, and edge bridging only sees the remaining holes.
+- Solver ordering matters: bash evidence gets first claim over unknown lines.
 - Session records are required because recovered entries use session-prefixed hashes.
 - Full committed hunk coverage is required for recovery; pathspec-limited hunk maps are insufficient.
 - Metrics must be emitted at recovery time because no working-log checkpoint exists for recovered lines.

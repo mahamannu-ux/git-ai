@@ -1,5 +1,5 @@
 use crate::repos::test_file::ExpectedLineExt;
-use crate::repos::test_repo::TestRepo;
+use crate::repos::test_repo::{NewCommit, TestRepo};
 use git_ai::git::notes_api::write_note;
 use serde_json::Value;
 
@@ -10,6 +10,14 @@ fn args(list: &[&str]) -> Vec<String> {
 
 // Reimport the parsing function from the show_prompt command module
 use git_ai::commands::show_prompt::parse_args;
+
+/// History is ordered by commit date, so commits in the same second have no defined order.
+fn commit_one_minute_later(repo: &TestRepo, message: &str) -> NewCommit {
+    let head_date = repo.git(&["log", "-1", "--format=%ct"]).unwrap();
+    let date = format!("@{} +0000", head_date.trim().parse::<u64>().unwrap() + 60);
+    repo.stage_all_and_commit_with_env(message, &[("GIT_COMMITTER_DATE", &date)])
+        .unwrap()
+}
 
 #[test]
 fn parse_args_requires_prompt_id() {
@@ -104,7 +112,7 @@ fn show_prompt_returns_latest_prompt_by_default() {
 
     // Second AI session with a different AI line so we have distinct prompts
     file.insert_at(2, crate::lines!["AI line 2".ai()]);
-    let second_commit = repo.stage_all_and_commit("Second commit").unwrap();
+    let second_commit = commit_one_minute_later(&repo, "Second commit");
 
     // Grab one of the session IDs from the latest commit's authorship log
     // (mock_ai now produces sessions instead of prompts)
@@ -138,7 +146,7 @@ fn show_prompt_with_offset_skips_occurrences() {
 
     // Second AI session with new AI content so we get another prompt occurrence
     file.insert_at(2, crate::lines!["AI line 2".ai()]);
-    repo.stage_all_and_commit("Second commit").unwrap();
+    let second_commit = commit_one_minute_later(&repo, "Second commit");
 
     // Use a session ID from the first commit (mock_ai now produces sessions)
     let sessions_first = &first_commit.authorship_log.metadata.sessions;
@@ -160,12 +168,21 @@ fn show_prompt_with_offset_skips_occurrences() {
 
     assert_eq!(default_json["commit"], offset0_json["commit"]);
 
+    // The second commit re-adds "AI line 1" with a final newline and keeps its first session,
+    // so the prompt occurs in both commits.
+    let offset1_output = repo
+        .git_ai(&["show-prompt", prompt_id, "--offset", "1"])
+        .expect("show-prompt with offset 1 should find the older occurrence");
+    let offset1_json: serde_json::Value = serde_json::from_str(offset1_output.trim()).unwrap();
+    assert_eq!(offset0_json["commit"], second_commit.commit_sha);
+    assert_eq!(offset1_json["commit"], first_commit.commit_sha);
+
     // Offset that is too large should return a clear error
     let err = repo
-        .git_ai(&["show-prompt", prompt_id, "--offset", "1"])
-        .expect_err("show-prompt with offset 1 should fail when only one occurrence exists");
+        .git_ai(&["show-prompt", prompt_id, "--offset", "2"])
+        .expect_err("show-prompt with offset 2 should fail when two occurrences exist");
     assert!(
-        err.contains("found 1 time(s), but offset 1 requested"),
+        err.contains("found 2 time(s), but offset 2 requested"),
         "unexpected error message: {}",
         err
     );

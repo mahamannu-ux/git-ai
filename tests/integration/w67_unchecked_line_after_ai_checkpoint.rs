@@ -1,8 +1,6 @@
-//! W67 (known failure, kept ignored until investigated): in one file, a line written
-//! after an AI checkpoint is attributed to that AI at commit, even after the daemon has
-//! processed the AI checkpoint and even when an untracked (`human`) checkpoint
-//! captured the line. Expected: the line is untracked. In a different file the same
-//! line is untracked, as expected.
+//! W67: in one file, a line written after an AI checkpoint was attributed to that AI at
+//! commit, even when an untracked (`human`) checkpoint captured the line. It is untracked,
+//! as the same line is in a different file.
 
 use crate::repos::test_file::ExpectedLineExt;
 use crate::repos::test_repo::TestRepo;
@@ -27,13 +25,11 @@ fn ai_line_then_unchecked_line(untracked_checkpoint: bool) {
 }
 
 #[test]
-#[ignore = "W67: known failure, the unchecked line is attributed to mock_ai"]
 fn test_w67_line_with_no_checkpoint_after_ai_checkpoint_is_untracked() {
     ai_line_then_unchecked_line(false);
 }
 
 #[test]
-#[ignore = "W67: known failure, the unchecked line is attributed to mock_ai"]
 fn test_w67_line_with_untracked_checkpoint_after_ai_checkpoint_is_untracked() {
     ai_line_then_unchecked_line(true);
 }

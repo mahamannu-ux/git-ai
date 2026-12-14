@@ -1015,7 +1015,9 @@ pub(crate) fn sort_commit_shas_by_date_desc(
         return Ok(shas.into_iter().collect());
     }
 
+    // Git keeps the input order of commits with equal dates, so give it a stable one.
     let mut sha_vec: Vec<String> = shas.into_iter().collect();
+    sha_vec.sort();
     let mut args = repo.global_args_for_exec();
     args.push("log".to_string());
     args.push("--format=%H".to_string());
@@ -1035,7 +1037,6 @@ pub(crate) fn sort_commit_shas_by_date_desc(
         }
     }
 
-    sha_vec.sort();
     Ok(sha_vec)
 }
 

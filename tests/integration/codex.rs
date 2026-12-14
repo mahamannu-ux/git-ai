@@ -670,7 +670,7 @@ fn test_codex_commit_inside_bash_inflight_repeated_append_keeps_file_ai_standard
         .expect("Codex append commit should succeed");
 
     readme.assert_lines_and_blame(crate::lines![
-        "Project README".ai(),
+        "Project README".unattributed_human(),
         "Updated by Codex".ai(),
     ]);
 
@@ -726,7 +726,7 @@ fn test_codex_commit_inside_bash_inflight_repeated_append_keeps_file_ai_standard
         .expect("second Codex append commit should succeed");
 
     readme.assert_lines_and_blame(crate::lines![
-        "Project README".ai(),
+        "Project README".unattributed_human(),
         "Updated by Codex".ai(),
         "Updated again by Codex".ai(),
     ]);

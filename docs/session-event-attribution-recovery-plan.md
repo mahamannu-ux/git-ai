@@ -1,5 +1,9 @@
 # Session Event Attribution Recovery Plan
 
+> **Changed in Task13i (W49/W67):** edge extension was removed, so session-event recovery now
+> runs right after bash mtime. No solver may claim a line a `human` checkpoint recorded. Read
+> every mention of `edge_extension` below as history.
+
 ## Problem
 
 Git AI can miss attribution when AI editing hooks were not installed, were
