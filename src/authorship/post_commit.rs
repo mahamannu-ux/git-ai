@@ -2,15 +2,16 @@ use crate::authorship::attribution_recovery::{
     AttributionRecoveryContext, FileTimestampsByPath, UnknownLinesByFile,
 };
 use crate::authorship::authorship_log::LineRange;
-use crate::authorship::authorship_log_serialization::AuthorshipLog;
+use crate::authorship::authorship_log_serialization::{AttestationEntry, AuthorshipLog};
 use crate::authorship::diff_base::single_commit_diff_base;
+use crate::authorship::human_checkpoint_lines::HumanCheckpointLines;
 use crate::authorship::ignore::{
     build_ignore_matcher, effective_ignore_patterns, should_ignore_file_with_matcher,
 };
 use crate::authorship::rewrite::DiffTreeResult;
 use crate::authorship::stats::{stats_for_commit_stats_from_hunks, write_stats_to_terminal};
 use crate::authorship::virtual_attribution::{
-    AuthorshipLogDiffContext, KnownHumanFinalLines, VirtualAttributions,
+    AuthorshipLogDiffContext, OldFinalLine, OldFinalLines, VirtualAttributions,
 };
 use crate::authorship::working_log::{Checkpoint, CheckpointKind, WorkingLogEntry};
 use crate::config::Config;
@@ -323,6 +324,14 @@ where
     let is_debug_self_check = repo.workdir().is_ok_and(|workdir| {
         crate::diagnostic_sentinels::path_is_in_debug_self_check_root(&workdir)
     });
+    let human_checkpoint_lines = HumanCheckpointLines::replay(
+        repo,
+        &working_log,
+        &parent_working_log,
+        &parent_sha,
+        &commit_sha,
+    )?;
+
     // Synthetic self-check commits already provide explicit attribution for every line.
     let mut recovery = if options.recover_attribution && !is_debug_self_check {
         let (hunks, newline_only) = recovery_committed_hunks(
@@ -331,8 +340,10 @@ where
             &commit_sha,
             context.precomputed_parent_diff,
         )?;
-        let known_human = known_human_final_lines(repo, &commit_sha, &newline_only);
-        Some((hunks, known_human))
+        Some((
+            hunks,
+            ParentFinalLines::find(repo, &commit_sha, &newline_only),
+        ))
     } else {
         None
     };
@@ -348,11 +359,14 @@ where
             AuthorshipLogDiffContext {
                 precomputed_parent_diff: context.precomputed_parent_diff,
                 fallback_committed_diff_base: Some(&committed_diff_base),
-                known_human_final_lines: recovery.as_ref().map(|(_, known_human)| known_human),
+                old_final_lines: recovery.as_ref().map(|(_, final_lines)| &final_lines.lines),
+                human_checkpoint_lines: Some(&human_checkpoint_lines),
             },
         )?;
-    if let Some((hunks, known_human)) = recovery.as_mut() {
-        hide_known_human_final_lines(known_human, &authorship_log, hunks);
+    if let Some((hunks, final_lines)) = recovery.as_mut() {
+        final_lines.keep_ai_owners(&mut authorship_log);
+        final_lines.hide_human_lines_from(hunks, &authorship_log);
+        human_checkpoint_lines.hide_from(hunks);
     }
 
     authorship_log.metadata.base_commit_sha = commit_sha.clone();
@@ -400,9 +414,10 @@ where
                 })
         };
         if let Some(mut committed_hunks) = committed_hunks {
-            if let Some((_, known_human)) = &recovery {
-                hide_known_human_final_lines(known_human, &authorship_log, &mut committed_hunks);
+            if let Some((_, final_lines)) = &recovery {
+                final_lines.hide_human_lines_from(&mut committed_hunks, &authorship_log);
             }
+            human_checkpoint_lines.hide_from(&mut committed_hunks);
             crate::authorship::background_agent::fill_unattributed_lines(
                 &mut authorship_log,
                 &committed_hunks,
@@ -646,72 +661,121 @@ fn recovery_committed_hunks(
 }
 
 /// A change that only adds or removes the final newline never transfers ownership. The
-/// commit's diff still lists such a line as added, so the steps that fill gaps from adjacent
-/// lines would hand it to an AI. Find these lines when the parent commit's note attests them
-/// to a known human. Evidence only: one note is read, and a line it does not cover is left out.
-fn known_human_final_lines(
-    repo: &Repository,
-    commit_sha: &str,
-    newline_only: &NewlineOnlyLines,
-) -> KnownHumanFinalLines {
-    let mut found = KnownHumanFinalLines::new();
-    if newline_only.is_empty() {
-        return found;
-    }
-    let Ok(parent_log) = repo
-        .find_commit(commit_sha.to_string())
-        .and_then(|commit| commit.parent(0))
-        .and_then(|parent| crate::git::notes_api::read_authorship_v3(repo, &parent.id()))
-    else {
-        return found;
-    };
-    for (file, lines) in newline_only {
-        // Several added lines can have the old last line's text; they share its old number.
-        for group in lines.chunk_by(|a, b| a.1 == b.1) {
-            if attested_by(&parent_log, file, group[0].1, |hash| hash.starts_with("h_")) {
-                found
-                    .entry(file.clone())
-                    .or_default()
-                    .push(group.iter().map(|(new_line, _)| *new_line).collect());
-            }
-        }
-    }
-    found
+/// commit's diff still lists such a line as added, so without its recorded owner a step that
+/// fills gaps could hand it to an AI. Evidence only: the owner comes from the parent commit's
+/// note (one note is read), and a line that note does not cover is left out.
+#[derive(Default)]
+struct ParentFinalLines {
+    lines: OldFinalLines,
+    parent_log: AuthorshipLog,
 }
 
-/// Hide from the gap-filling steps the one line per group that no checkpoint claimed. A claim
-/// a checkpoint made is never removed. If it is not exactly one line, hide nothing.
-fn hide_known_human_final_lines(
-    known_human: &KnownHumanFinalLines,
-    authorship_log: &AuthorshipLog,
-    hunks: &mut LineRangesByFile,
-) {
-    for (file, groups) in known_human {
-        let Some(ranges) = hunks.get_mut(file) else {
-            continue;
+impl ParentFinalLines {
+    fn find(repo: &Repository, commit_sha: &str, newline_only: &NewlineOnlyLines) -> Self {
+        if newline_only.is_empty() {
+            return Self::default();
+        }
+        let Ok(parent_log) = repo
+            .find_commit(commit_sha.to_string())
+            .and_then(|commit| commit.parent(0))
+            .and_then(|parent| crate::git::notes_api::read_authorship_v3(repo, &parent.id()))
+        else {
+            return Self::default();
         };
-        for group in groups {
-            let mut unclaimed = group
+        let mut lines = OldFinalLines::new();
+        for (file, newline_only) in newline_only {
+            // Several added lines can have the old last line's text; they share its old number.
+            for group in newline_only.chunk_by(|a, b| a.1 == b.1) {
+                if let Some(owner) = attesting_hash(&parent_log, file, group[0].1) {
+                    lines.entry(file.clone()).or_default().push(OldFinalLine {
+                        candidates: group.iter().map(|(new_line, _)| *new_line).collect(),
+                        owner: owner.to_string(),
+                    });
+                }
+            }
+        }
+        Self { lines, parent_log }
+    }
+
+    /// Where this commit has other AI lines in the file, attest an AI's old last line to the
+    /// owner the parent's note names. A commit without AI lines in the file attests nothing new.
+    fn keep_ai_owners(&self, authorship_log: &mut AuthorshipLog) {
+        for (file, groups) in &self.lines {
+            let has_ai_lines = authorship_log
+                .attestations
                 .iter()
-                .filter(|line| !attested_by(authorship_log, file, **line, |_| true));
-            if let (Some(line), None) = (unclaimed.next(), unclaimed.next()) {
-                *ranges = ranges
-                    .iter()
-                    .flat_map(|range| range.remove(&LineRange::Single(*line)))
-                    .collect();
+                .filter(|attestation| &attestation.file_path == file)
+                .flat_map(|attestation| &attestation.entries)
+                .any(|entry| !is_known_human(&entry.hash));
+            if !has_ai_lines {
+                continue;
+            }
+            for group in groups.iter().filter(|group| !is_known_human(&group.owner)) {
+                let Some(line) = sole_unclaimed_line(group, file, authorship_log) else {
+                    continue;
+                };
+                let record_id = group.owner.split("::").next().unwrap_or(&group.owner);
+                let parent = &self.parent_log.metadata;
+                let metadata = &mut authorship_log.metadata;
+                if let Some(session) = parent.sessions.get(record_id) {
+                    let sessions = metadata.sessions.entry(record_id.to_string());
+                    sessions.or_insert_with(|| session.clone());
+                } else if let Some(prompt) = parent.prompts.get(record_id) {
+                    let prompts = metadata.prompts.entry(record_id.to_string());
+                    prompts.or_insert_with(|| prompt.clone());
+                }
+                authorship_log
+                    .get_or_create_file(file)
+                    .add_entry(AttestationEntry::new(
+                        group.owner.clone(),
+                        vec![LineRange::Single(line)],
+                    ));
+            }
+        }
+    }
+
+    /// Hide a known human's old last line from the gap-filling steps.
+    fn hide_human_lines_from(&self, hunks: &mut LineRangesByFile, authorship_log: &AuthorshipLog) {
+        for (file, groups) in &self.lines {
+            let Some(ranges) = hunks.get_mut(file) else {
+                continue;
+            };
+            for group in groups.iter().filter(|group| is_known_human(&group.owner)) {
+                if let Some(line) = sole_unclaimed_line(group, file, authorship_log) {
+                    *ranges = ranges
+                        .iter()
+                        .flat_map(|range| range.remove(&LineRange::Single(line)))
+                        .collect();
+                }
             }
         }
     }
 }
 
-fn attested_by(log: &AuthorshipLog, file: &str, line: u32, author: impl Fn(&str) -> bool) -> bool {
+fn is_known_human(hash: &str) -> bool {
+    hash.starts_with("h_")
+}
+
+/// The one line in the group that no checkpoint claimed. If it is not exactly one line, which
+/// line is the old last line stays unknown.
+fn sole_unclaimed_line(group: &OldFinalLine, file: &str, log: &AuthorshipLog) -> Option<u32> {
+    let mut unclaimed = group
+        .candidates
+        .iter()
+        .filter(|line| attesting_hash(log, file, **line).is_none());
+    match (unclaimed.next(), unclaimed.next()) {
+        (Some(line), None) => Some(*line),
+        _ => None,
+    }
+}
+
+fn attesting_hash<'a>(log: &'a AuthorshipLog, file: &str, line: u32) -> Option<&'a str> {
     log.attestations
         .iter()
         .filter(|attestation| attestation.file_path == file)
         .flat_map(|attestation| &attestation.entries)
-        .any(|entry| {
-            author(&entry.hash) && entry.line_ranges.iter().any(|range| range.contains(line))
-        })
+        .find(|entry| entry.line_ranges.iter().any(|range| range.contains(line)))
+        .map(|entry| entry.hash.as_str())
 }
 
 /// Amend-specific post-commit that merges blame-sourced attributions from the
@@ -824,7 +888,14 @@ pub(crate) fn post_commit_amend_with_recovery_timestamps_detailed(
 
     let (mut recovery_hunks, newline_only) =
         recovery_committed_hunks(repo, &parent_sha, amended_commit, None)?;
-    let known_human = known_human_final_lines(repo, amended_commit, &newline_only);
+    let final_lines = ParentFinalLines::find(repo, amended_commit, &newline_only);
+    let human_checkpoint_lines = HumanCheckpointLines::replay(
+        repo,
+        &working_log,
+        &working_log.read_all_checkpoints()?,
+        original_commit,
+        amended_commit,
+    )?;
     let (mut authorship_log, initial_attributions, initial_file_contents) = working_va
         .to_authorship_log_and_initial_working_log_with_precomputed_diff(
             repo,
@@ -833,11 +904,14 @@ pub(crate) fn post_commit_amend_with_recovery_timestamps_detailed(
             Some(&pathspecs),
             Some(&final_state_snapshot),
             AuthorshipLogDiffContext {
-                known_human_final_lines: Some(&known_human),
+                old_final_lines: Some(&final_lines.lines),
+                human_checkpoint_lines: Some(&human_checkpoint_lines),
                 ..Default::default()
             },
         )?;
-    hide_known_human_final_lines(&known_human, &authorship_log, &mut recovery_hunks);
+    final_lines.keep_ai_owners(&mut authorship_log);
+    final_lines.hide_human_lines_from(&mut recovery_hunks, &authorship_log);
+    human_checkpoint_lines.hide_from(&mut recovery_hunks);
 
     authorship_log.metadata.base_commit_sha = amended_commit.to_string();
 
@@ -866,7 +940,8 @@ pub(crate) fn post_commit_amend_with_recovery_timestamps_detailed(
                     )
                 })
                 .collect();
-            hide_known_human_final_lines(&known_human, &authorship_log, &mut committed_hunks);
+            final_lines.hide_human_lines_from(&mut committed_hunks, &authorship_log);
+            human_checkpoint_lines.hide_from(&mut committed_hunks);
             crate::authorship::background_agent::fill_unattributed_lines(
                 &mut authorship_log,
                 &committed_hunks,

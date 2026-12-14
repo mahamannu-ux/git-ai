@@ -1454,7 +1454,7 @@ fn test_ci_squash_merge_basic_standard_human() {
 
     file.assert_lines_and_blame(crate::lines![
         "// Original code".unattributed_human(),
-        "function original() {}".ai(),
+        "function original() {}".unattributed_human(),
         "// AI added function".ai(),
         "function aiFeature() {".ai(),
         "  return 'ai code';".ai(),
@@ -1501,13 +1501,13 @@ fn test_ci_squash_merge_mixed_content_standard_human() {
 
     file.assert_lines_and_blame(crate::lines![
         "// Base code".unattributed_human(),
-        "const base = 1;".ai(),
-        "// Untracked comment".ai(),
+        "const base = 1;".unattributed_human(),
+        "// Untracked comment".unattributed_human(),
         "// AI generated function".ai(),
         "function aiHelper() {".ai(),
         "  return true;".ai(),
         "}".ai(),
-        "// Another untracked comment".ai()
+        "// Another untracked comment".unattributed_human()
     ]);
 }
 

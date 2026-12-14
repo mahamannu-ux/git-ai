@@ -226,7 +226,9 @@ fn test_rebase_preserves_exact_mixed_line_attribution_in_single_file() {
         "function compute() {".ai(),
         "  // AI docs".ai(),
         "  return 1;".ai(),
-        "}".ai(),
+        // The AI wrote this brace two commits before the footer re-added it with a final
+        // newline. Only the parent commit's note is read, so its owner is unknown.
+        "}".unattributed_human(),
         "// AI footer".ai()
     ]);
 }

@@ -619,7 +619,7 @@ fn test_cold_daemon_first_traced_squash_merge_preserves_source_ai_authorship() {
         "// Master update at top".human(),
         "section 1".human(),
         "section 2".human(),
-        "section 3".ai(),
+        "section 3".unattributed_human(),
         "// AI feature addition at end".ai()
     ]);
 }

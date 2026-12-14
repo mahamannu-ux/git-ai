@@ -874,7 +874,7 @@ fn delayed_checkout_switch_merge_trace_replay_does_not_attribute_later_uncheckpo
     file.assert_committed_lines(lines![
         "one feature".human(),
         "two ai".ai(),
-        "later untracked".ai(),
+        "later untracked".unattributed_human(),
     ]);
 }
 

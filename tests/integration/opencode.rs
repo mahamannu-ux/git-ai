@@ -837,8 +837,7 @@ fn assert_opencode_plugin_callbacks(api: &str, scenario: &str) {
         );
     }
     if raw_checkpoints {
-        // Commit-time adjacent-edge recovery intentionally extends AI attribution into
-        // nearby unknown lines. Check the raw hook snapshots before that separate policy.
+        // Check the raw hook snapshots, before any commit-time recovery.
         for checkpoint in ai_checkpoints {
             for entry in &checkpoint.entries {
                 assert_eq!(entry.line_attributions.len(), 1);

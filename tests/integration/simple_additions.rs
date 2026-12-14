@@ -894,11 +894,11 @@ Another AI line
         .unwrap();
     repo.stage_all_and_commit("Fourth commit").unwrap();
     file.assert_committed_lines(lines![
-        "Untracked line".unattributed_human(), // 'untracked'
-        "Human line".human(),                  // known human
-        "AI line".ai(),                        // AI line
-        "Another untracked line".ai(),         // recovered edge line
-        "Another AI line".ai(),                // AI line
+        "Untracked line".unattributed_human(),         // 'untracked'
+        "Human line".human(),                          // known human
+        "AI line".ai(),                                // AI line
+        "Another untracked line".unattributed_human(), // 'untracked'
+        "Another AI line".ai(),                        // AI line
     ]);
 }
 
@@ -1099,7 +1099,7 @@ fn test_with_duplicate_lines() {
     file.assert_lines_and_blame(crate::lines![
         "pub fn format_string(s: &str) -> String {".human(),
         "    s.to_uppercase()".human(),
-        "}".ai(), // This is the attribution for the AI closing brace. Not natural, but this is how git works!
+        "}".unattributed_human(), // Git calls this brace new; the checkpoint claimed the last one.
         "pub fn reverse_string(s: &str) -> String {".ai(),
         "    s.chars().rev().collect()".ai(),
         "}".human(), // Is human, because of how git diffs work!

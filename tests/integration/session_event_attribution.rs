@@ -14,13 +14,13 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-fn isolated_metrics_db_path() -> (tempfile::TempDir, String) {
+pub(crate) fn isolated_metrics_db_path() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("failed to create isolated metrics db dir");
     let path = dir.path().join("metrics.db");
     (dir, path.to_string_lossy().to_string())
 }
 
-fn file_mtime_secs(path: &Path) -> u32 {
+pub(crate) fn file_mtime_secs(path: &Path) -> u32 {
     fs::metadata(path)
         .expect("file metadata should be readable")
         .modified()
@@ -31,7 +31,7 @@ fn file_mtime_secs(path: &Path) -> u32 {
         .min(u32::MAX as u64) as u32
 }
 
-fn insert_session_event(
+pub(crate) fn insert_session_event(
     db_path: &str,
     event_ts: u32,
     external_session_id: &str,
@@ -153,13 +153,13 @@ fn session_ids_for_tool(authorship_log: &AuthorshipLog, tool: &str) -> Vec<Strin
     session_ids
 }
 
-fn isolated_bash_history_db_path() -> (tempfile::TempDir, String) {
+pub(crate) fn isolated_bash_history_db_path() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("failed to create isolated bash history db dir");
     let path = dir.path().join("bash-history.db");
     (dir, path.to_string_lossy().to_string())
 }
 
-fn insert_bash_call(
+pub(crate) fn insert_bash_call(
     db_path: &str,
     repo_work_dir: &str,
     timestamp_secs: u32,
@@ -464,7 +464,7 @@ fn test_session_event_recovery_rejects_time_only_sessions() {
 }
 
 #[test]
-fn test_commit_metadata_recovery_uses_existing_matching_session_after_edge_expansion() {
+fn test_commit_metadata_recovery_uses_existing_matching_session() {
     let mut repo = TestRepo::new();
     repo.patch_git_ai_config(|patch| {
         patch.exclude_prompts_in_repositories = Some(vec![]);
@@ -536,26 +536,26 @@ unknown 6
 }
 
 #[test]
-fn test_commit_metadata_recovery_skips_when_edge_expansion_recovers_all_unknown_lines() {
+fn test_commit_metadata_recovery_claims_unseen_lines_next_to_another_agents_line() {
     let mut repo = TestRepo::new();
     repo.patch_git_ai_config(|patch| {
         patch.exclude_prompts_in_repositories = Some(vec![]);
     });
-    let file_path = repo.path().join("metadata-edge-skip.txt");
+    let file_path = repo.path().join("metadata-other-agent.txt");
 
     fs::write(&file_path, "base\n").unwrap();
     repo.stage_all_and_commit("Initial base")
         .expect("initial commit should succeed");
-    let mut file = repo.filename("metadata-edge-skip.txt");
+    let mut file = repo.filename("metadata-other-agent.txt");
     file.assert_committed_lines(lines!["base".unattributed_human()]);
 
-    let external_session_id = "codex-edge-skip-session";
+    let external_session_id = "codex-other-agent-session";
     codex_checkpoint(
         &repo,
         &file_path,
         external_session_id,
         "PreToolUse",
-        "metadata-edge-skip-tool",
+        "metadata-other-agent-tool",
     );
 
     fs::write(&file_path, "base\ncodex line\n").unwrap();
@@ -564,7 +564,7 @@ fn test_commit_metadata_recovery_skips_when_edge_expansion_recovers_all_unknown_
         &file_path,
         external_session_id,
         "PostToolUse",
-        "metadata-edge-skip-tool",
+        "metadata-other-agent-tool",
     );
 
     fs::write(
@@ -572,36 +572,40 @@ fn test_commit_metadata_recovery_skips_when_edge_expansion_recovers_all_unknown_
         "\
 base
 codex line
-edge 1
-edge 2
-edge 3
+unseen 1
+unseen 2
+unseen 3
 ",
     )
     .unwrap();
 
     let commit = repo
         .stage_all_and_commit(
-            "Edge should win before metadata\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+            "Another agent's trailer\n\nCo-authored-by: Claude <noreply@anthropic.com>",
         )
         .expect("commit should succeed");
 
     file.assert_committed_lines(lines![
         "base".unattributed_human(),
         "codex line".ai(),
-        "edge 1".ai(),
-        "edge 2".ai(),
-        "edge 3".ai(),
+        "unseen 1".ai(),
+        "unseen 2".ai(),
+        "unseen 3".ai(),
     ]);
     let expected_session_id = generate_model_session_id(external_session_id, "codex", "gpt-5");
     assert_session_attests_lines(
         &commit.authorship_log,
-        "metadata-edge-skip.txt",
+        "metadata-other-agent.txt",
         &expected_session_id,
-        &[2, 3, 4, 5],
+        &[2],
     );
-    assert!(
-        session_ids_for_tool(&commit.authorship_log, "claude").is_empty(),
-        "commit metadata should not synthesize a Claude session after edge recovery removes all unknown lines"
+    let claude_sessions = session_ids_for_tool(&commit.authorship_log, "claude");
+    assert_eq!(claude_sessions.len(), 1);
+    assert_session_attests_lines(
+        &commit.authorship_log,
+        "metadata-other-agent.txt",
+        &claude_sessions[0],
+        &[3, 4, 5],
     );
 }
 

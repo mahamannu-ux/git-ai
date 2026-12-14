@@ -126,6 +126,7 @@ mod rebase_http_notes;
 mod rebase_merge_commit_note_leak;
 mod rebase_note_integrity;
 mod rebase_realworld;
+mod recorded_human_lines;
 mod refs_unit;
 mod repo_storage_unit;
 mod repository_unit;

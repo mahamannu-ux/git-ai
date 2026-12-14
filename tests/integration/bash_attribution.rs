@@ -38,7 +38,7 @@ fn copilot_bash_without_checkpoint_remains_unattributed() {
 }
 
 #[test]
-fn test_bash_pre_legacy_checkpoint_recovers_dirty_edge_attribution() {
+fn test_bash_pre_legacy_checkpoint_keeps_dirty_line_untracked() {
     let repo = TestRepo::new();
     let file_path = repo.path().join("example.txt");
 
@@ -62,7 +62,7 @@ fn test_bash_pre_legacy_checkpoint_recovers_dirty_edge_attribution() {
     repo.stage_all_and_commit("After bash").unwrap();
     file.assert_committed_lines(lines![
         "original line".unattributed_human(),
-        "dirty pre-bash line".ai(),
+        "dirty pre-bash line".unattributed_human(),
         "ai bash line".ai(),
     ]);
 }
@@ -121,7 +121,7 @@ fn test_bash_multiple_files_mixed_dirty_state() {
     repo.stage_all_and_commit("After bash").unwrap();
     file_a.assert_committed_lines(lines![
         "line a".unattributed_human(),
-        "dirty touched a".ai(),
+        "dirty touched a".unattributed_human(),
         "bash touched a".ai(),
     ]);
     file_b.assert_committed_lines(lines!["line b".unattributed_human(), "bash touched b".ai()]);
@@ -129,11 +129,10 @@ fn test_bash_multiple_files_mixed_dirty_state() {
 
 /// Orchestrator-level regression test: fires through the real codex
 /// preset/orchestrator path (not manual `git-ai checkpoint human` CLI
-/// calls). The bash history recovery pass intentionally minimizes untracked
-/// lines, so pre-bash dirty content committed with the bash result is recovered
-/// as AI when the bash invocation is the nearest candidate.
+/// calls). The pre-bash checkpoint records the dirty line, so bash history
+/// recovery must not give it to the AI.
 #[test]
-fn test_codex_preset_bash_recovery_minimizes_dirty_untracked_attribution() {
+fn test_codex_preset_bash_recovery_keeps_recorded_dirty_line_untracked() {
     let (_bash_db_dir, bash_db_path) = isolated_bash_history_db_path();
     let env = [("GIT_AI_TEST_BASH_CHECKPOINT_DB_PATH", bash_db_path.as_str())];
     let repo = TestRepo::new_with_daemon_env(&env);
@@ -191,7 +190,7 @@ fn test_codex_preset_bash_recovery_minimizes_dirty_untracked_attribution() {
     repo.stage_all_and_commit("After codex bash").unwrap();
     file.assert_committed_lines(lines![
         "original line".unattributed_human(),
-        "dirty pre-bash line".ai(),
+        "dirty pre-bash line".unattributed_human(),
         "ai bash line".ai(),
     ]);
 }
@@ -443,7 +442,10 @@ fn test_bash_recovery_uses_commit_time_file_timestamps_when_processing_is_delaye
     .unwrap();
 
     let mut file = repo.filename("delayed.txt");
-    file.assert_committed_lines(lines!["dirty pre-bash line".ai(), "ai bash line".ai(),]);
+    file.assert_committed_lines(lines![
+        "dirty pre-bash line".unattributed_human(),
+        "ai bash line".ai(),
+    ]);
 }
 
 #[test]
@@ -751,7 +753,7 @@ fn test_bash_history_recovers_when_bash_checkpoint_was_recorded_elsewhere() {
 }
 
 #[test]
-fn test_bash_history_recovers_dirty_lines_present_before_bash() {
+fn test_bash_history_keeps_recorded_dirty_lines_untracked() {
     let (_bash_db_dir, bash_db_path) = isolated_bash_history_db_path();
     let env = [("GIT_AI_TEST_BASH_CHECKPOINT_DB_PATH", bash_db_path.as_str())];
     let repo = TestRepo::new_with_daemon_env(&env);
@@ -808,13 +810,13 @@ fn test_bash_history_recovers_dirty_lines_present_before_bash() {
     let mut file = repo.filename("mixed.txt");
     file.assert_committed_lines(lines![
         "base".unattributed_human(),
-        "dirty before bash".ai(),
+        "dirty before bash".unattributed_human(),
         "bash recovered line".ai(),
     ]);
 }
 
 #[test]
-fn test_bash_history_recovers_shifted_dirty_lines_present_before_bash() {
+fn test_bash_history_keeps_shifted_recorded_dirty_lines_untracked() {
     let (_bash_db_dir, bash_db_path) = isolated_bash_history_db_path();
     let env = [("GIT_AI_TEST_BASH_CHECKPOINT_DB_PATH", bash_db_path.as_str())];
     let repo = TestRepo::new_with_daemon_env(&env);
@@ -872,12 +874,12 @@ fn test_bash_history_recovers_shifted_dirty_lines_present_before_bash() {
     file.assert_committed_lines(lines![
         "bash recovered line".ai(),
         "base".unattributed_human(),
-        "dirty before bash".ai(),
+        "dirty before bash".unattributed_human(),
     ]);
 }
 
 #[test]
-fn test_edge_extension_recovers_unknown_gap_between_ai_attributions() {
+fn test_recorded_gap_between_ai_lines_stays_untracked() {
     let repo = TestRepo::new();
     let file_path = repo.path().join("edge.txt");
 
@@ -896,20 +898,20 @@ fn test_edge_extension_recovers_unknown_gap_between_ai_attributions() {
     repo.git_ai(&["checkpoint", "mock_ai", "edge.txt"])
         .expect("AI checkpoint should only directly attribute the edited lines");
 
-    repo.stage_all_and_commit("Recover edge attribution")
+    repo.stage_all_and_commit("Edit around a recorded line")
         .unwrap();
 
     let mut file = repo.filename("edge.txt");
     file.assert_committed_lines(lines![
         "base".unattributed_human(),
         "ai before edited".ai(),
-        "unknown gap".ai(),
+        "unknown gap".unattributed_human(),
         "ai after edited".ai(),
     ]);
 }
 
 #[test]
-fn test_edge_extension_recovers_leading_and_trailing_unknown_lines_near_ai_block() {
+fn test_recorded_lines_next_to_ai_block_stay_untracked() {
     let repo = TestRepo::new();
     let file_path = repo.path().join("edge-fringes.txt");
 
@@ -952,18 +954,19 @@ trailing dirty 4
     repo.git_ai(&["checkpoint", "mock_ai", "edge-fringes.txt"])
         .expect("AI checkpoint should only directly attribute the edited block");
 
-    repo.stage_all_and_commit("Recover edge fringes").unwrap();
+    repo.stage_all_and_commit("Edit next to recorded lines")
+        .unwrap();
 
     let mut file = repo.filename("edge-fringes.txt");
     file.assert_committed_lines(lines![
         "base".unattributed_human(),
-        "leading dirty".ai(),
+        "leading dirty".unattributed_human(),
         "ai one".ai(),
         "ai two".ai(),
         "ai three".ai(),
-        "trailing dirty 1".ai(),
-        "trailing dirty 2".ai(),
-        "trailing dirty 3".ai(),
+        "trailing dirty 1".unattributed_human(),
+        "trailing dirty 2".unattributed_human(),
+        "trailing dirty 3".unattributed_human(),
         "trailing dirty 4".unattributed_human(),
     ]);
 }

@@ -219,8 +219,6 @@ fn test_a_persons_earlier_edit_to_the_same_file_is_not_ai() {
         "two".unattributed_human(),
     ]);
 
-    // The person's line doesn't touch the agent's: unclaimed lines right next to an
-    // AI block go to that AI for every agent (upstream edge recovery, W49).
     fs::write(&file, "person\none\ntwo\n").unwrap();
     agent_writes(&repo, &file, "person\none\ntwo\nagent\n", json!({}));
     repo.stage_all_and_commit("Both").unwrap();

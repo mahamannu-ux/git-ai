@@ -111,7 +111,6 @@ pub struct FileModel {
     /// implementation failures, not new expected behavior.
     pub resolved_attrs: Vec<LineAttribution>,
     pub resolved_ai_sessions: Vec<Option<u64>>,
-    pending_attestations: HashMap<char, AttrRecord>,
 }
 
 impl FileModel {
@@ -121,7 +120,6 @@ impl FileModel {
             lines: Vec::new(),
             resolved_attrs: Vec::new(),
             resolved_ai_sessions: Vec::new(),
-            pending_attestations: HashMap::new(),
         }
     }
 
@@ -178,107 +176,6 @@ impl FileModel {
                 })
             })
             .unwrap_or_else(|| AttrRecord::new(LineAttribution::Untracked))
-    }
-
-    pub fn apply_edge_recovery_for_added_lines(
-        &mut self,
-        registry: &mut AttrRegistry,
-        added_lines: &[u32],
-    ) {
-        const EDGE_EXTENSION_MAX_LINES: usize = 3;
-
-        let mut unknown = added_lines
-            .iter()
-            .filter_map(|line| line.checked_sub(1).map(|idx| idx as usize))
-            .filter(|&idx| {
-                idx < self.resolved_attrs.len()
-                    && self.resolved_attrs[idx] == LineAttribution::Untracked
-                    && !self.pending_attestations.contains_key(&self.lines[idx])
-            })
-            .collect::<Vec<_>>();
-        unknown.sort_unstable();
-        unknown.dedup();
-
-        let mut start = 0;
-        while start < unknown.len() {
-            let mut end = start + 1;
-            while end < unknown.len() && unknown[end] == unknown[end - 1] + 1 {
-                end += 1;
-            }
-
-            let run = &unknown[start..end];
-            let first = run[0];
-            let last = *run.last().unwrap();
-            let prev = first
-                .checked_sub(1)
-                .and_then(|idx| self.pending_record_at_index(idx));
-            let next = self.pending_record_at_index(last + 1);
-
-            let recovery = match (prev, next) {
-                (Some(left), Some(right))
-                    if left.attr == LineAttribution::Ai
-                        && right.attr == LineAttribution::Ai
-                        && left.ai_session.is_some()
-                        && left.ai_session == right.ai_session =>
-                {
-                    let mut lines = run
-                        .iter()
-                        .take(EDGE_EXTENSION_MAX_LINES)
-                        .copied()
-                        .collect::<Vec<_>>();
-                    lines.extend(run.iter().rev().take(EDGE_EXTENSION_MAX_LINES).copied());
-                    lines.sort_unstable();
-                    lines.dedup();
-                    Some((left.ai_session.unwrap(), lines))
-                }
-                (Some(left), None)
-                    if left.attr == LineAttribution::Ai && left.ai_session.is_some() =>
-                {
-                    Some((
-                        left.ai_session.unwrap(),
-                        run.iter().take(EDGE_EXTENSION_MAX_LINES).copied().collect(),
-                    ))
-                }
-                (None, Some(right))
-                    if right.attr == LineAttribution::Ai && right.ai_session.is_some() =>
-                {
-                    Some((
-                        right.ai_session.unwrap(),
-                        run.iter()
-                            .rev()
-                            .take(EDGE_EXTENSION_MAX_LINES)
-                            .copied()
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            };
-
-            if let Some((session, recovered_indices)) = recovery {
-                for idx in recovered_indices {
-                    self.resolved_attrs[idx] = LineAttribution::Ai;
-                    self.resolved_ai_sessions[idx] = Some(session);
-                    registry.register_record(self.lines[idx], AttrRecord::ai(session));
-                }
-            }
-
-            start = end;
-        }
-    }
-
-    fn pending_record_at_index(&self, idx: usize) -> Option<AttrRecord> {
-        self.lines
-            .get(idx)
-            .and_then(|ch| self.pending_attestations.get(ch))
-            .copied()
-    }
-
-    pub fn mark_pending_attestation(&mut self, ch: char, record: AttrRecord) {
-        self.pending_attestations.insert(ch, record);
-    }
-
-    pub fn clear_pending_attestations(&mut self) {
-        self.pending_attestations.clear();
     }
 
     /// Assert that git-ai blame output matches our model EXACTLY.
