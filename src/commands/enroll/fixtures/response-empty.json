@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "tenant_id": "10000000-0000-4000-8000-000000000010",
+  "machine_id": "10000000-0000-4000-8000-000000000020",
+  "repositories": [],
+  "refresh_after_seconds": 3600
+}
